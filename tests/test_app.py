@@ -7261,6 +7261,101 @@ def test_budget_ytd_mode_hides_year_left_when_checkbox_unchecked(client):
     assert "Year Budget Left" not in html
 
 
+def test_budget_actual_sign_handles_expense_refund_and_progress(client):
+    register(client)
+    login(client)
+
+    with client.application.app_context():
+        db = client.application.get_db()
+        user_id, household_id = get_test_user_context(db)
+        groceries = get_category_id(db, user_id, "Groceries")
+
+        db.execute(
+            "INSERT INTO expenses (user_id, household_id, date, amount, category_id, paid_by, is_transfer, is_personal) VALUES (?, ?, ?, ?, ?, ?, 0, 0)",
+            (user_id, household_id, "2026-03-03", -200.0, groceries, "DK"),
+        )
+        db.execute(
+            "INSERT INTO expenses (user_id, household_id, date, amount, category_id, paid_by, is_transfer, is_personal) VALUES (?, ?, ?, ?, ?, ?, 0, 0)",
+            (user_id, household_id, "2026-03-04", 50.0, groceries, "DK"),
+        )
+        db.commit()
+
+    html = client.get("/budget?month=2026-03&view=household&scope=shared").get_data(as_text=True)
+    assert "$150.00" in html
+
+
+def test_budget_refund_only_shows_negative_actual_positive_remaining_and_zero_progress(client):
+    register(client)
+    login(client)
+
+    with client.application.app_context():
+        db = client.application.get_db()
+        user_id, household_id = get_test_user_context(db)
+        utilities = get_category_id(db, user_id, "Utilities")
+
+        db.execute(
+            "INSERT INTO expenses (user_id, household_id, date, amount, category_id, paid_by, is_transfer, is_personal) VALUES (?, ?, ?, ?, ?, ?, 0, 0)",
+            (user_id, household_id, "2026-03-03", 100.0, utilities, "DK"),
+        )
+        db.commit()
+
+    html = client.get("/budget?month=2026-03&view=household&scope=shared").get_data(as_text=True)
+    assert "-$100.00" in html
+    assert "$100.00" in html
+
+    row_match = re.search(
+        rf'<tr class="budget-parent-row[^"]*data-category-id="{utilities}"[^>]*>.*?<div class="budget-progress"><span style="width: ([0-9.]+)%"></span></div>',
+        html,
+        re.S,
+    )
+    assert row_match is not None
+    assert row_match.group(1) == "0"
+
+
+def test_budget_parent_rollup_signed_sum_and_refunds_in_ytd_and_custom_modes(client):
+    register(client)
+    login(client)
+
+    with client.application.app_context():
+        db = client.application.get_db()
+        user_id, household_id = get_test_user_context(db)
+        groceries = get_category_id(db, user_id, "Groceries")
+        db.execute("INSERT INTO subcategories (user_id, category_id, name) VALUES (?, ?, ?)", (user_id, groceries, "Produce"))
+        produce = db.last_insert_id()
+        db.execute("INSERT INTO subcategories (user_id, category_id, name) VALUES (?, ?, ?)", (user_id, groceries, "Pantry"))
+        pantry = db.last_insert_id()
+
+        db.execute(
+            "INSERT INTO expenses (user_id, household_id, date, amount, category_id, subcategory_id, paid_by, is_transfer, is_personal) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            (user_id, household_id, "2026-01-10", -100.0, groceries, produce, "DK"),
+        )
+        db.execute(
+            "INSERT INTO expenses (user_id, household_id, date, amount, category_id, subcategory_id, paid_by, is_transfer, is_personal) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            (user_id, household_id, "2026-02-10", 30.0, groceries, pantry, "DK"),
+        )
+        db.execute(
+            "INSERT INTO expenses (user_id, household_id, date, amount, category_id, subcategory_id, paid_by, is_transfer, is_personal) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            (user_id, household_id, "2026-03-10", -20.0, groceries, pantry, "DK"),
+        )
+        db.commit()
+
+    ytd_html = client.get("/budget?month=2026-03&period=ytd&view=household&scope=shared").get_data(as_text=True)
+    assert "$90.00" in ytd_html
+
+    parent_row = re.search(
+        rf'<tr class="budget-parent-row[^"]*budget-rollup-row"[^>]*data-category-id="{groceries}"[^>]*>.*?</tr>',
+        ytd_html,
+        re.S,
+    )
+    assert parent_row is not None
+    assert "$90.00" in parent_row.group(0)
+
+    custom_html = client.get(
+        "/budget?month=2026-03&period=custom&start_month=2026-02&end_month=2026-03&view=household&scope=shared"
+    ).get_data(as_text=True)
+    assert "$-10.00" in custom_html
+
+
 def test_budget_period_modes_return_200(client):
     register(client)
     login(client)

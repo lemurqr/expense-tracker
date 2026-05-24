@@ -2214,12 +2214,13 @@ def create_app(test_config=None):
             budget_type = _normalize_budget_type(setting["budget_type"] if setting else default_type)
             budget_amount = float(setting["budget_amount"] or 0) if setting else 0.0
             rollover_amount = float(setting["rollover_amount"] or 0) if setting else 0.0
-            actual = abs(float(actual_map.get(key, 0.0)))
-            last_month_actual = abs(float(last_actual_map.get(key, 0.0)))
+            actual = float(actual_map.get(key, 0.0))
+            last_month_actual = float(last_actual_map.get(key, 0.0))
             available = budget_amount + rollover_amount
             full_year_setting = full_year_settings_map.get(key)
             full_year_budget = float(full_year_setting["budget_amount"] or 0) if full_year_setting else 0.0
-            year_left = full_year_budget - abs(float(year_actual_map.get(key, 0.0)))
+            year_left = full_year_budget - float(year_actual_map.get(key, 0.0))
+            progress_actual = max(0.0, actual)
             return {
                 "category_id": category["id"],
                 "category_name": category["name"],
@@ -2229,7 +2230,7 @@ def create_app(test_config=None):
                 "budget_amount": round(budget_amount, 2),
                 "actual": round(actual, 2),
                 "remaining": round(available - actual, 2),
-                "progress": round(0 if available <= 0 else min(200, max(0, (actual / available) * 100)), 1),
+                "progress": round(0 if available <= 0 else min(200, max(0, (progress_actual / available) * 100)), 1),
                 "rollover_amount": round(rollover_amount, 2),
                 "last_month_actual": round(last_month_actual, 2),
                 "year_budget_left": round(year_left, 2),
@@ -2282,7 +2283,7 @@ def create_app(test_config=None):
                     "budget_amount": parent_budget,
                     "actual": parent_actual,
                     "remaining": round(parent_available - parent_actual, 2),
-                    "progress": round(0 if parent_available <= 0 else min(200, max(0, (parent_actual / parent_available) * 100)), 1),
+                    "progress": round(0 if parent_available <= 0 else min(200, max(0, (max(0.0, parent_actual) / parent_available) * 100)), 1),
                     "rollover_amount": parent_rollover,
                     "last_month_actual": parent_last_month,
                     "year_budget_left": parent_year_left,
@@ -2321,7 +2322,7 @@ def create_app(test_config=None):
         rollover_total = round(sum(row["rollover_amount"] for row in editable_rows), 2)
         available_total = budgeted_total + rollover_total
         remaining_total = round(available_total - actual_total, 2)
-        progress_total = 0 if available_total <= 0 else round(min(200, max(0, (actual_total / available_total) * 100)), 1)
+        progress_total = 0 if available_total <= 0 else round(min(200, max(0, (max(0.0, actual_total) / available_total) * 100)), 1)
         fixed_budget_total = round(sum(row["budget_amount"] for row in editable_rows if row["budget_type"] == "Fixed"), 2)
         flexible_left = round(sum(row["remaining"] for row in editable_rows if row["budget_type"] == "Flexible"), 2)
         total_year_budget_left = round(sum(row["year_budget_left"] for row in editable_rows), 2)
