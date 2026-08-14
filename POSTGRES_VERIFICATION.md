@@ -8,7 +8,19 @@ Safety split:
 - Pytest DB name: `expense_tracker_test` (never run cleanup against runtime DB)
 
 Pytest note:
-- `docker compose exec web pytest -q` will auto-target `expense_tracker_test` when `DATABASE_URL` points to Postgres and `TEST_DATABASE_URL` is not set.
+- `TEST_DATABASE_URL` must be set to the dedicated `expense_tracker_test` database. The test harness fails fast for the runtime database or any other database name.
+
+Run tests in an ephemeral container:
+```bash
+docker compose run --rm web python -m pytest -q
+```
+
+One-time SQLite -> Postgres migration:
+```bash
+docker compose -f docker-compose.yml -f docker-compose.migration.yml run --rm web env SQLITE_PATH=/app/instance/expense_tracker.sqlite python scripts/sqlite_to_postgres.py
+```
+
+The migration override mounts only `instance/expense_tracker.sqlite` at the expected container path, read-only. Normal images continue to exclude `instance/`.
 
 ```bash
 docker compose exec web python -c "from expense_tracker import create_app; create_app()"

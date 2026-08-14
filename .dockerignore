@@ -6,7 +6,6 @@ tests/.tmp_pytest
 !.env.example
 .git
 .gitignore
-tests
 instance
 Archive
 scout-export
