@@ -1,0 +1,7 @@
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ./instance/expense_tracker.sqlite
+        target: /app/instance/expense_tracker.sqlite
+        read_only: true

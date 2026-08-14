@@ -1,6 +1,17 @@
 .tmp_pytest
 tests/.tmp_pytest
 **/.tmp_pytest
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+instance
+Archive
+scout-export
+expense-tracker-scout-export.zip
+*.xls
+*_csv.csv
 .pytest_cache
 **/.pytest_cache
 __pycache__

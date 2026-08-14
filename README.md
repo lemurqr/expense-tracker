@@ -131,13 +131,13 @@ flask --app app init-db
 ```
 
 ### One-time SQLite -> Postgres migration
-When moving existing local SQLite data into a Postgres database (configured via `DATABASE_URL`), run:
+The normal image excludes `instance/`, so local database files are never copied into an image. For a one-time migration, first confirm that `instance/expense_tracker.sqlite` exists, then use the migration-only Compose override:
 
 ```bash
-docker compose exec web env SQLITE_PATH=/app/instance/expense_tracker.sqlite python scripts/sqlite_to_postgres.py
+docker compose -f docker-compose.yml -f docker-compose.migration.yml run --rm web env SQLITE_PATH=/app/instance/expense_tracker.sqlite python scripts/sqlite_to_postgres.py
 ```
 
-The script is standalone and reads both `SQLITE_PATH` and `DATABASE_URL` from the environment.
+The override mounts only `instance/expense_tracker.sqlite` at `/app/instance/expense_tracker.sqlite` and mounts it read-only. The script is standalone and reads both `SQLITE_PATH` and `DATABASE_URL` from the environment.
 If required Postgres tables are missing, start the app once so migrations run, then rerun the command.
 
 ### DEV ONLY reset
@@ -195,9 +195,14 @@ pytest
 Postgres safety model for tests:
 - App runtime DB: `expense_tracker`
 - Test DB only: `expense_tracker_test`
+- `TEST_DATABASE_URL` is required and must point at `expense_tracker_test`.
 - `pytest` fails fast if `TEST_DATABASE_URL` points at `expense_tracker`.
-- If `TEST_DATABASE_URL` is unset but `DATABASE_URL` is Postgres, pytest rewrites it to the test DB name automatically (`.../expense_tracker_test`).
 - Test cleanup/truncation is hard-limited to `expense_tracker_test` only.
+
+Run the test suite in an ephemeral Compose container using the dedicated test database configured in `.env`:
+```bash
+docker compose run --rm web python -m pytest -q
+```
 
 Run Postgres regression tests (requires a running Postgres and a dedicated test database URL):
 ```bash
@@ -209,7 +214,7 @@ Docker Compose example environment split:
 # Runtime app container uses live/dev app database
 DATABASE_URL=postgresql://user:pass@db:5432/expense_tracker
 
-# Optional explicit override for pytest (otherwise it is auto-derived from DATABASE_URL)
+# Required dedicated database for pytest
 TEST_DATABASE_URL=postgresql://user:pass@db:5432/expense_tracker_test
 ```
 
