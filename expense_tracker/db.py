@@ -234,24 +234,21 @@ def rewrite_sql(backend, sql, params):
 
 
 def parse_database_config(database_path=None, prefer_test_database_url=False):
-    db_url = ""
     if prefer_test_database_url:
         db_url = os.environ.get("TEST_DATABASE_URL", "").strip()
-    if not db_url:
+        if not is_postgres_url(db_url) or urlparse(db_url).path != "/expense_tracker_test":
+            raise RuntimeError("Unsafe test database configuration: TEST_DATABASE_URL must point to 'expense_tracker_test'.")
+    else:
         db_url = os.environ.get("DATABASE_URL", "").strip()
     if is_postgres_url(db_url):
         parsed = urlparse(db_url)
         db_name = parsed.path.lstrip("/") or "postgres"
-        if prefer_test_database_url and db_name == "expense_tracker":
-            raise RuntimeError(
-                "Unsafe test database configuration: tests cannot run against the live 'expense_tracker' database. "
-                "Set TEST_DATABASE_URL to the dedicated test database."
-            )
         return {
             "backend": "postgres",
             "database_url": db_url,
             "database_name": db_name,
             "database_path": database_path,
+            "require_test_database": prefer_test_database_url,
         }
 
     return {
@@ -268,6 +265,9 @@ def connect_db(config):
         if psycopg is None:
             raise RuntimeError("psycopg is required when DATABASE_URL points to Postgres")
         conn = psycopg.connect(config["database_url"], row_factory=tuple_row)
+        if config.get("require_test_database") and conn.info.dbname != "expense_tracker_test":
+            conn.close()
+            raise RuntimeError("Unsafe test database configuration: the connection resolved to another database.")
         return CompatConnection(conn, backend="postgres")
 
     db_path = config["database_path"]

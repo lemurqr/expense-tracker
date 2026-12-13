@@ -4,6 +4,7 @@ instance/
 *.sqlite3
 *.db
 .env
+.env.rotate-*
 
 # Personal exports / trackers
 archive/

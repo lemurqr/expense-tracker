@@ -3,6 +3,8 @@ import sys
 from urllib.parse import urlparse
 
 import pytest
+from flask import Flask
+from flask.testing import FlaskClient
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
@@ -10,6 +12,26 @@ if ROOT not in sys.path:
 
 from expense_tracker.db import connect_db, parse_database_config
 from expense_tracker.db_migrations import apply_migrations
+
+
+class FormClient(FlaskClient):
+    """Send the session token supplied by the login page and authenticated forms."""
+
+    def post(self, *args, **kwargs):
+        with self.session_transaction() as session:
+            token = session.get("_csrf")
+        if not token:
+            self.get("/login")
+            with self.session_transaction() as session:
+                token = session.get("_csrf", "")
+        headers = dict(kwargs.pop("headers", {}) or {})
+        headers.setdefault("X-CSRF-Token", token)
+        return super().post(*args, headers=headers, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def browser_form_client(monkeypatch):
+    monkeypatch.setattr(Flask, "test_client_class", FormClient)
 
 
 POSTGRES_CLEANUP_TABLES = [
