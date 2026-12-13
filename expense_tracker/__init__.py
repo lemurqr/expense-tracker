@@ -1,7 +1,10 @@
 import csv
 import hashlib
 import io
+import hmac
+import math
 import os
+import secrets
 import sqlite3
 import json
 import re
@@ -24,9 +27,11 @@ from flask import (
     jsonify,
 )
 from werkzeug.security import check_password_hash, generate_password_hash
+from itsdangerous import BadData, URLSafeTimedSerializer
 
 from .db import connect_db, parse_database_config
 from .db_migrations import apply_migrations, get_db_health
+from .spreadsheets import MAX_FILE_BYTES, UploadError, read_transactions
 
 
 class DatabaseInitError(RuntimeError):
@@ -165,21 +170,21 @@ TAG_KEYWORDS = {"david": "David", "denys": "Denys", "cookie": "Cookie"}
 MERCHANT_RULES = [
     ("Groceries", ["metro", "iga", "provigo", "loblaws", "super c"]),
     ("Bakery & Coffee", ["boulangerie", "bakery", "patisserie", "cafe", "coffee", "starbucks", "tim hortons"]),
-    ("Gas & Fuel", ["gas", "esso", "shell", "petro"]),
+    ("Gas & Fuel", ["gas", "gasoline", "esso", "shell", "petro"]),
     ("Public Transit", ["stm"]),
     ("General Shopping", ["amazon", "shop", "walmart", "canadian tire"]),
     ("Utilities", ["hydro", "bell", "videotron", "virgin"]),
-    ("Sports & Activities", ["hockey", "tennis", "ski", "camp", "piano"]),
+    ("Sports & Activities", ["hockey", "tennis", "ski", "skiing", "camp", "piano"]),
     ("Subscriptions", ["apple.com/bill", "apple bill", "itunes", "icloud", "apple music", "apple tv", "netflix", "disney", "spotify"]),
 ]
 HEADER_ALIASES = {
-    "date": ["date", "transaction date", "posting date"],
+    "date": ["date", "transaction date", "posting date", "date processed", "date de transaction"],
     "amount": ["amount"],
-    "debit": ["debit"],
-    "credit": ["credit"],
+    "debit": ["debit", "débit", "withdrawal", "withdrawals", "retrait"],
+    "credit": ["credit", "crédit", "deposit", "deposits", "dépôt"],
     "description": ["description", "details", "note", "memo"],
-    "vendor": ["vendor", "merchant", "payee", "name", "merchant name"],
-    "category": ["category"],
+    "vendor": ["vendor", "merchant", "payee", "name", "merchant name", "commerçant"],
+    "category": ["category", "catégorie"],
     "subcategory": ["subcategory", "sub category", "sub-category"],
     "paid_by": ["paid by", "paid_by", "payer", "owner"],
     "scope": ["scope", "expense scope", "transaction scope"],
@@ -231,6 +236,7 @@ def normalize_header_match_key(value):
 
 AMOUNT_HEADER_CANDIDATES = {
     "amount",
+    "montant",
     "total exp",
     "total expense",
     "total expenses",
@@ -261,11 +267,21 @@ def parse_money(value):
     text = (value or "").strip()
     if not text:
         return None
-    cleaned = text.replace(",", "").replace("$", "")
+    cleaned = text.replace("$", "").strip().replace("\u00a0", "").replace("\u202f", "")
     if cleaned.startswith("(") and cleaned.endswith(")"):
         cleaned = f"-{cleaned[1:-1]}"
+    if re.fullmatch(r"[+-]?\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?", cleaned):
+        cleaned = cleaned.replace(" ", "")
+    if "," in cleaned:
+        if re.fullmatch(r"[+-]?\d+,\d{1,2}", cleaned):
+            cleaned = cleaned.replace(",", ".")
+        elif re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", cleaned):
+            cleaned = cleaned.replace(",", "")
+        else:
+            return None
     try:
-        return float(cleaned)
+        amount = float(cleaned)
+        return amount if math.isfinite(amount) else None
     except ValueError:
         return None
 
@@ -601,6 +617,10 @@ def map_category_name(raw_category):
     return LEGACY_CATEGORY_MAPPING.get(normalized, cleaned)
 
 
+def merchant_keyword_matches(description, keyword):
+    return re.search(r"(?<![a-z])" + re.escape(keyword) + r"(?![a-z])", description) is not None
+
+
 def infer_category(description, raw_category, available_categories=None):
     mapped = map_category_name(raw_category)
     normalized_desc = normalize_description(description)
@@ -612,7 +632,7 @@ def infer_category(description, raw_category, available_categories=None):
         return pick_existing_category("Credit Card Payments", available_categories, "Transfers")
 
     for keyword in PERSONAL_KEYWORDS:
-        if keyword in normalized_desc:
+        if merchant_keyword_matches(normalized_desc, keyword):
             return pick_existing_category("Personal", available_categories)
 
     if "apple online store" in normalized_desc or "apple store" in normalized_desc:
@@ -625,7 +645,7 @@ def infer_category(description, raw_category, available_categories=None):
         return pick_existing_category("Groceries", available_categories)
 
     for category, keywords in MERCHANT_RULES:
-        if any(keyword in normalized_desc for keyword in keywords):
+        if any(merchant_keyword_matches(normalized_desc, keyword) for keyword in keywords):
             return pick_existing_category(category, available_categories)
 
     if any(keyword in normalized_desc for keyword in TRANSFER_KEYWORDS):
@@ -674,9 +694,11 @@ def detect_header_and_mapping(rows):
     for idx in range(scan_limit):
         candidate = [normalize_header_name(cell) for cell in rows[idx]]
         cells = {cell for cell in candidate if cell}
-        has_date = "date" in cells or "transaction date" in cells or "date processed" in cells
-        has_amount = any(is_amount_like_header(cell) for cell in cells)
-        has_desc_or_merchant = "description" in cells or "merchant" in cells
+        has_date = cells.intersection(HEADER_ALIASES["date"])
+        has_amount = any(is_amount_like_header(cell) for cell in cells) or cells.intersection(
+            HEADER_ALIASES["debit"] + HEADER_ALIASES["credit"]
+        )
+        has_desc_or_merchant = cells.intersection(HEADER_ALIASES["description"] + HEADER_ALIASES["vendor"])
         if has_date and has_amount and has_desc_or_merchant:
             header_row_index = idx
             break
@@ -934,6 +956,14 @@ def clear_import_preview_show_all(user_id, import_id):
         session.modified = True
 
 
+
+
+def statement_totals(rows):
+    amounts = [Decimal(str(row["amount"])) for row in rows]
+    return {
+        "debits": -sum(value for value in amounts if value < 0),
+        "credits": sum(value for value in amounts if value > 0),
+    }
 
 
 def preview_rows_for_display(rows, show_all=False, limit=IMPORT_PREVIEW_DEFAULT_LIMIT):
@@ -1199,13 +1229,15 @@ def bulk_set_staged_selection(db, import_id, selected, household_id=None, user_i
     return result.rowcount
 
 
-def update_staged_selection(db, import_id, selected_row_ids, household_id=None, user_id=None):
+def update_staged_selection(db, import_id, selected_row_ids, household_id=None, user_id=None, displayed_ids=None):
     records = get_staged_preview_row_records(db, import_id, household_id=household_id, user_id=user_id)
     if not records:
         return 0
     selected_set = set(selected_row_ids)
     updated = 0
     for record in records:
+        if displayed_ids is not None and record["id"] not in displayed_ids:
+            continue
         is_selected = record["id"] in selected_set
         if bool(record.get("selected", True)) == is_selected:
             continue
@@ -1220,22 +1252,14 @@ def placeholder_columns_from_mapping(mapping):
     indices = []
     for value in (mapping or {}).values():
         try:
-            indices.append(int(value))
+            index = int(value)
+            if 0 <= index < 128:
+                indices.append(index)
         except (TypeError, ValueError):
             continue
     if not indices:
         return []
     return [f"Column {i + 1}" for i in range(max(indices) + 1)]
-
-
-def should_auto_map_cibc_headerless(rows, mapping, detected_format):
-    if detected_format != "headerless":
-        return None
-
-    if any((mapping.get(field) or "").strip() for field in ["date", "description", "amount", "debit", "credit", "vendor", "category", "paid_by", "scope"]):
-        return None
-
-    return detect_cibc_headerless_mapping(rows)
 
 
 def detect_mutually_exclusive_amount_columns(rows, start_index=2, end_index=7):
@@ -1299,6 +1323,26 @@ def detect_mutually_exclusive_amount_columns(rows, start_index=2, end_index=7):
     return {"debit": str(left_idx), "credit": str(right_idx)}
 
 
+def amex_statement_rows(rows, headers, mapping):
+    """Recover payment rows displaced in Amex Excel and CSV exports."""
+    names = [normalize_header_name(value) for value in headers]
+    expected = {"date processed", "description", "amount", "merchant address"}
+    if not expected.issubset(names):
+        yield from rows
+        return
+    desc, amount, details = (names.index(name) for name in ("description", "amount", "merchant address"))
+    if mapping.get("description") != str(desc) or mapping.get("amount") != str(amount):
+        yield from rows
+        return
+    for row in rows:
+        if (len(row) > max(desc, amount, details) and not row[amount].strip()
+                and "payment received" in normalize_description(row[details])
+                and parse_money(row[desc]) is not None):
+            row = list(row)
+            row[amount], row[desc] = row[desc], row[details]
+        yield row
+
+
 def parse_csv_transactions(rows, mapping, user_id, bank_type="default", skip_payments=False, source_type=None):
     parsed_rows = []
     resolved_source_type = source_type or infer_import_source_type(bank_type, mapping)
@@ -1306,6 +1350,7 @@ def parse_csv_transactions(rows, mapping, user_id, bank_type="default", skip_pay
         "total_rows_seen": 0,
         "rows_with_debit": 0,
         "rows_with_credit": 0,
+        "skipped_invalid_date": 0,
         "skipped_missing_amount": 0,
         "skipped_invalid_amount_parse": 0,
         "skipped_both_debit_and_credit": 0,
@@ -1324,10 +1369,10 @@ def parse_csv_transactions(rows, mapping, user_id, bank_type="default", skip_pay
                 idx = int(column)
             except ValueError:
                 return ""
-            return row[idx] if idx < len(row) else ""
+            return row[idx] if 0 <= idx < len(row) else ""
 
         parsed_date = parse_transaction_date(get_value("date"))
-        row_description = get_value("description")
+        row_description = get_value("description") or get_value("vendor")
         row_category = get_value("category")
         row_subcategory = get_value("subcategory")
         csv_category_name = normalize_csv_category_name(row_category)
@@ -1387,7 +1432,10 @@ def parse_csv_transactions(rows, mapping, user_id, bank_type="default", skip_pay
                 normalized_description = normalize_description(row_description)
                 row_vendor = get_value("vendor") or derive_vendor(row_description)
 
-        if parsed_date is None or amount is None:
+        if parsed_date is None:
+            diagnostics["skipped_invalid_date"] += 1
+            continue
+        if amount is None:
             diagnostics["skipped_missing_amount"] += 1
             continue
 
@@ -1442,19 +1490,18 @@ def parse_csv_transactions(rows, mapping, user_id, bank_type="default", skip_pay
 
     diagnostics["skipped_rows"] = (
         diagnostics["skipped_missing_amount"]
+        + diagnostics["skipped_invalid_date"]
         + diagnostics["skipped_invalid_amount_parse"]
         + diagnostics["skipped_both_debit_and_credit"]
         + diagnostics["skipped_payment_rows"]
     )
     return parsed_rows, diagnostics
 
-def decode_csv_bytes(file_bytes):
-    for encoding in ["utf-8-sig", "utf-8", "cp1252", "latin-1"]:
-        try:
-            return file_bytes.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return None
+def spreadsheet_text(value):
+    if isinstance(value, str) and (value.startswith(("\t", "\r", "\n")) or
+                                   value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠"))):
+        return "'" + value
+    return value
 
 
 def ai_categorize_stub(_description, _vendor):
@@ -1464,7 +1511,10 @@ def ai_categorize_stub(_description, _vendor):
 def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_mapping(
-        SECRET_KEY="dev",
+        SECRET_KEY=os.environ.get("SECRET_KEY"),
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE") == "1",
+        MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 512 * 1024,
         DATABASE=os.path.join(app.instance_path, "expense_tracker.sqlite"),
         ENABLE_LEARNING_RULES=True,
         ENABLE_AI_CATEGORIZATION=False,
@@ -1472,6 +1522,37 @@ def create_app(test_config=None):
 
     if test_config is not None:
         app.config.update(test_config)
+
+    if not app.secret_key or (not app.testing and len(app.secret_key.strip()) < 32):
+        raise RuntimeError("Set SECRET_KEY to a random secret of at least 32 characters before starting the app.")
+
+    @app.template_global()
+    def csrf_token():
+        if "_csrf" not in session:
+            session["_csrf"] = secrets.token_urlsafe(32)
+        return session["_csrf"]
+
+    @app.before_request
+    def protect_form():
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            token = request.headers.get("X-CSRF-Token") or request.form.get("_csrf", "")
+            expected = session.get("_csrf")
+            if not expected or not token.isascii() or not hmac.compare_digest(expected, token):
+                return "Your form has expired. Reload the page and try again.", 400
+
+    @app.after_request
+    def security_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+        if request.endpoint != "static":
+            response.cache_control.no_store = True
+        return response
+
+    @app.errorhandler(413)
+    def upload_too_large(_error):
+        return "Upload too large. Split the statement into files under 4 MiB and try again.", 413
 
     os.makedirs(app.instance_path, exist_ok=True)
     app.config.setdefault("DB_INIT_ERROR", None)
@@ -1523,11 +1604,6 @@ def create_app(test_config=None):
         init_db()
         print("Initialized the database.")
 
-    @app.route("/init-db")
-    def init_db_route():
-        init_db()
-        return "Database initialized."
-
     @app.get("/health/db")
     def db_health():
         try:
@@ -1536,7 +1612,7 @@ def create_app(test_config=None):
                 **health,
                 "backend": app.config["DB_BACKEND"],
             })
-        except Exception as exc:
+        except Exception:
             return jsonify({
                 "ok": False,
                 "backend": app.config.get("DB_BACKEND"),
@@ -1544,7 +1620,7 @@ def create_app(test_config=None):
                 "missing_tables": [],
                 "missing_columns": {},
                 "missing_indexes": [],
-                "error": str(exc),
+                "error": "Database unavailable.",
             }), 500
 
     def login_required(view):
@@ -3198,8 +3274,7 @@ def create_app(test_config=None):
         ).fetchone()
 
     def render_db_init_error_response():
-        message = app.config.get("DB_INIT_ERROR") or "Database initialization failed."
-        return f"<h1>Database initialization failed</h1><p>{message}</p>", 500
+        return "Database initialization failed. Check the server logs.", 500
 
     @app.before_request
     def load_logged_in_user():
@@ -3264,7 +3339,8 @@ def create_app(test_config=None):
         return category
 
     def categorize_transaction(user_id, description, vendor, raw_category, available_categories, db):
-        if is_transfer_transaction(description, raw_category):
+        transfer_hint = raw_category or infer_category(description, "", available_categories)
+        if is_transfer_transaction(description, transfer_hint):
             transfer_category = pick_existing_category("Credit Card Payments", available_categories, "Transfers")
             return {"category": transfer_category, "confidence": 100, "source": "transfer"}
 
@@ -3430,7 +3506,7 @@ def create_app(test_config=None):
 
         return render_template("login.html")
 
-    @app.route("/logout")
+    @app.post("/logout")
     def logout():
         session.clear()
         return redirect(url_for("login"))
@@ -3666,6 +3742,7 @@ def create_app(test_config=None):
     @login_required
     def budget_import_page():
         preview = None
+        signer = URLSafeTimedSerializer(app.secret_key, salt=f"budget-import:{g.user['id']}:{g.household_id}")
         if request.method == "POST":
             action = (request.form.get("action") or "preview").strip().lower()
             if action == "preview":
@@ -3675,6 +3752,7 @@ def create_app(test_config=None):
                     return render_template("budget_import.html", preview=None)
                 csv_text = csv_file.read().decode("utf-8-sig", errors="replace")
                 preview = _load_budget_import_preview(get_db(), csv_text)
+                preview["token"] = signer.dumps(preview["valid_rows"])
                 if preview["header_errors"]:
                     for message in preview["header_errors"]:
                         flash(message)
@@ -3686,8 +3764,8 @@ def create_app(test_config=None):
                     flash("Nothing to import. Please preview a CSV first.")
                     return render_template("budget_import.html", preview=None)
                 try:
-                    valid_rows = json.loads(payload)
-                except ValueError:
+                    valid_rows = signer.loads(payload, max_age=3600)
+                except BadData:
                     flash("Could not read import payload. Please preview again.")
                     return render_template("budget_import.html", preview=None)
                 db = get_db()
@@ -4913,10 +4991,10 @@ def create_app(test_config=None):
         for category in category_rows:
             subcategory_names = subcategories_by_category.get(category["id"], [])
             if not subcategory_names:
-                writer.writerow([category["name"], ""])
+                writer.writerow([spreadsheet_text(category["name"]), ""])
                 continue
             for subcategory_name in subcategory_names:
-                writer.writerow([category["name"], subcategory_name])
+                writer.writerow([spreadsheet_text(category["name"]), spreadsheet_text(subcategory_name)])
 
         filename = f"categories-{date.today().isoformat()}.csv"
         return Response(
@@ -5141,12 +5219,12 @@ def create_app(test_config=None):
                     row["amount"],
                     row["paid_by"],
                     row["scope_label"],
-                    row["category"],
-                    row["subcategory"],
-                    row["vendor"],
-                    row["description"],
+                    spreadsheet_text(row["category"]),
+                    spreadsheet_text(row["subcategory"]),
+                    spreadsheet_text(row["vendor"]),
+                    spreadsheet_text(row["description"]),
                     row["confidence"],
-                    row["source"],
+                    spreadsheet_text(row["source"]),
                 ]
             )
 
@@ -5649,7 +5727,10 @@ def create_app(test_config=None):
                         or "selected_row_ids" in request.form
                     )
                     if selected_row_ids_submitted:
-                        update_staged_selection(db, import_id, selected_row_ids, household_id=g.household_id, user_id=g.user["id"])
+                        displayed_ids = (set(parse_selected_row_ids(request.form.getlist("displayed_row_ids")))
+                                         if "displayed_row_ids" in request.form else None)
+                        update_staged_selection(db, import_id, selected_row_ids, household_id=g.household_id,
+                                                user_id=g.user["id"], displayed_ids=displayed_ids)
                         db.commit()
                     reset_staged_row_outcomes(db, import_id, household_id=g.household_id, user_id=g.user["id"])
                     db.commit()
@@ -5754,7 +5835,7 @@ def create_app(test_config=None):
                         skipped_unselected += 1
                         set_staged_row_outcome(db, staging_id, "skipped", "unselected", "Row was not selected for import.")
                         continue
-                    if action == "import_skipped_selected" and not is_override_selected:
+                    if action == "import_skipped_selected" and (not is_override_selected or record.get("import_status") != "skipped"):
                         continue
 
                     selected_count += 1
@@ -5818,12 +5899,16 @@ def create_app(test_config=None):
                     if not category_id and row.get("csv_category_name"):
                         categorized = {"confidence": 25, "source": "unknown_csv_category"}
                         uncategorized_unmapped_count += 1
+                    elif not category_id and "auto_category" in row and not vendor_override:
+                        assigned_category = row.get("auto_category", "")
+                        category_id = category_id_lookup.get(normalize_description(assigned_category))
+                        categorized = {"confidence": row["confidence"], "source": row["suggested_source"]}
                     elif not category_id:
                         categorized_full = categorize_transaction(
                             g.user["id"],
                             row.get("description", ""),
                             row.get("vendor", ""),
-                            row.get("category", ""),
+                            row.get("csv_category_name", row.get("category", "")),
                             available_category_names,
                             db,
                         )
@@ -5855,9 +5940,8 @@ def create_app(test_config=None):
                         row_source_type,
                     )
                     if action == "import_skipped_selected":
-                        txn_hash = hashlib.sha256(f"{txn_hash}|override|{staging_id}|{datetime.utcnow().isoformat()}".encode("utf-8")).hexdigest()
+                        txn_hash = hashlib.sha256(f"{import_id}|override|{staging_id}".encode("utf-8")).hexdigest()
 
-                    conflict_columns = [] if action == "import_skipped_selected" else ["household_id", "txn_hash"]
                     result = db.insert_ignore(
                         "expenses",
                         [
@@ -5882,7 +5966,7 @@ def create_app(test_config=None):
                             json.dumps(row.get("tags") or derive_tags(row.get("description", ""))),
                             txn_hash,
                         ],
-                        conflict_columns,
+                        ["household_id", "txn_hash"],
                     )
                     if result.rowcount <= 0:
                         skipped_duplicates += 1
@@ -5949,80 +6033,42 @@ def create_app(test_config=None):
                 return redirect(url_for("import_csv", import_id=import_id))
 
             file = request.files.get("csv_file")
-            if file is None or not file.filename:
-                flash("Please choose a CSV file.")
-                return render_template("import_csv.html", preview_rows=[], mapping=saved_mapping, columns=[], categories=[], preview_id="", detected_mode=None, unknown_category_rows=[], parse_diagnostics={}, skip_payments=False, displayed_rows_count=0, total_rows_count=0, show_all_rows=False, requires_show_all_confirmation=False, show_all_warning_threshold=IMPORT_PREVIEW_SHOW_ALL_WARNING_THRESHOLD, low_confidence_filter=False, auto_mapped_fields={}, skipped_rows=0, has_header=False, detected_format="", auto_mapping_applied=False, header_row_index=None, file_signature="", import_default_paid_by="", import_results=None, skipped_result_rows=[])
-
-            file_bytes = file.read()
-            content = decode_csv_bytes(file_bytes)
-            if content is None:
-                flash("Could not read file encoding. Please re-save as CSV UTF-8.")
-                return render_template("import_csv.html", preview_rows=[], mapping=saved_mapping, columns=[], categories=[], preview_id="", detected_mode=None, unknown_category_rows=[], parse_diagnostics={}, skip_payments=False, displayed_rows_count=0, total_rows_count=0, show_all_rows=False, requires_show_all_confirmation=False, show_all_warning_threshold=IMPORT_PREVIEW_SHOW_ALL_WARNING_THRESHOLD, low_confidence_filter=False, auto_mapped_fields={}, skipped_rows=0, has_header=False, detected_format="", auto_mapping_applied=False, header_row_index=None, file_signature="", import_default_paid_by="", import_results=None, skipped_result_rows=[])
-
-            rows = list(csv.reader(io.StringIO(content)))
-            rows = [row for row in rows if any(cell.strip() for cell in row)]
-            if not rows:
-                flash("CSV is empty.")
-                return render_template("import_csv.html", preview_rows=[], mapping=saved_mapping, columns=[], categories=[], preview_id="", detected_mode=None, unknown_category_rows=[], parse_diagnostics={}, skip_payments=False, displayed_rows_count=0, total_rows_count=0, show_all_rows=False, requires_show_all_confirmation=False, show_all_warning_threshold=IMPORT_PREVIEW_SHOW_ALL_WARNING_THRESHOLD, low_confidence_filter=False, auto_mapped_fields={}, skipped_rows=0, has_header=False, detected_format="", auto_mapping_applied=False, header_row_index=None, file_signature="", import_default_paid_by="", import_results=None, skipped_result_rows=[])
+            if not file or not file.filename:
+                flash("Choose a statement file to preview.")
+                return redirect(url_for("import_csv"))
+            try:
+                rows, worksheet = read_transactions(file, request.form.get("worksheet", ""))
+            except UploadError as exc:
+                flash(str(exc))
+                return redirect(url_for("import_csv"))
 
             has_header, inferred_mapping, header_row_index = detect_header_and_mapping(rows)
             detected_format = "header" if has_header else "headerless"
             columns = rows[header_row_index] if has_header else [f"Column {i + 1}" for i in range(len(rows[0]))]
-            file_signature = build_file_signature(file.filename, rows[header_row_index] if has_header else [])
+            source_name = f"{file.filename}/{worksheet}" if worksheet else file.filename
+            file_signature = build_file_signature(source_name, rows[header_row_index] if has_header else [])
             saved_payload = get_saved_csv_mapping_for_user(g.user["id"], file_signature=file_signature)
             saved_mapping = mapping_from_payload(saved_payload)
 
             amex_mapping = detect_amex_headered_mapping(rows, header_row_index) if has_header else None
-            explicit_mapping = {
-                "date": request.form.get("map_date", ""),
-                "description": request.form.get("map_description", ""),
-                "vendor": request.form.get("map_vendor", ""),
-                "amount": request.form.get("map_amount", ""),
-                "debit": request.form.get("map_debit", ""),
-                "credit": request.form.get("map_credit", ""),
-                "category": request.form.get("map_category", ""),
-                "subcategory": request.form.get("map_subcategory", ""),
-                "paid_by": request.form.get("map_paid_by", ""),
-                "scope": request.form.get("map_scope", ""),
-            }
-            has_explicit_mapping = any(value != "" for value in explicit_mapping.values())
-            has_saved_mapping = any((saved_mapping.get(field, "") != "") for field in default_mapping)
-            if amex_mapping:
-                mapping = amex_mapping
-                for field in mapping:
-                    if explicit_mapping.get(field, "") != "":
-                        mapping[field] = explicit_mapping[field]
-                    elif saved_mapping.get(field, "") != "":
-                        mapping[field] = saved_mapping[field]
-                if not has_explicit_mapping and not has_saved_mapping:
-                    detected_format = "headered"
-            else:
-                auto_mapping = should_auto_map_cibc_headerless(rows, explicit_mapping, detected_format) if header_row_index == 0 else None
-                if auto_mapping:
-                    mapping = auto_mapping
-                    detected_format = "cibc_headerless"
-                else:
-                    auto_detected_mapping = detect_cibc_headerless_mapping(rows) if not has_header and header_row_index == 0 else None
-                    if auto_detected_mapping:
-                        inferred_mapping = auto_detected_mapping
-                        detected_format = "cibc_headerless"
+            explicit_mapping = {field: request.form.get(f"map_{field}", "") for field in default_mapping}
+            # The browser shows the previous preview's column names. They only describe that layout.
+            form_signature = request.form.get("mapping_signature")
+            if form_signature is not None and (form_signature != file_signature or request.form.get("use_column_mapping") != "1"):
+                explicit_mapping = {}
+            mapping = dict(amex_mapping or inferred_mapping)
+            cibc_mapping = detect_cibc_headerless_mapping(rows) if not has_header else None
+            if cibc_mapping:
+                mapping.update(cibc_mapping)
+                detected_format = "cibc_headerless"
+            elif amex_mapping:
+                detected_format = "headered"
 
-                    mapping = {
-                        "date": request.form.get("map_date") if request.form.get("map_date") is not None else inferred_mapping["date"],
-                        "description": request.form.get("map_description") if request.form.get("map_description") is not None else inferred_mapping["description"],
-                        "vendor": request.form.get("map_vendor") if request.form.get("map_vendor") is not None else inferred_mapping["vendor"],
-                        "amount": request.form.get("map_amount") if request.form.get("map_amount") is not None else inferred_mapping["amount"],
-                        "debit": request.form.get("map_debit") if request.form.get("map_debit") is not None else inferred_mapping["debit"],
-                        "credit": request.form.get("map_credit") if request.form.get("map_credit") is not None else inferred_mapping["credit"],
-                        "category": request.form.get("map_category") if request.form.get("map_category") is not None else inferred_mapping["category"],
-                        "subcategory": request.form.get("map_subcategory") if request.form.get("map_subcategory") is not None else inferred_mapping["subcategory"],
-                        "paid_by": request.form.get("map_paid_by") if request.form.get("map_paid_by") is not None else inferred_mapping["paid_by"],
-                        "scope": request.form.get("map_scope") if request.form.get("map_scope") is not None else inferred_mapping["scope"],
-                    }
-
-                    for field in mapping:
-                        if mapping[field] == "" and saved_mapping.get(field, "") != "":
-                            mapping[field] = saved_mapping[field]
+            if not cibc_mapping:
+                mapping.update({field: value for field, value in saved_mapping.items() if value != ""})
+            mapping.update({field: value for field, value in explicit_mapping.items() if value != ""})
+            if form_signature == file_signature and request.form.get("use_column_mapping") == "1":
+                mapping = {field: request.form.get(f"map_{field}", "") for field in default_mapping}
 
             data_rows = rows[(header_row_index + 1):] if has_header else rows
 
@@ -6067,7 +6113,13 @@ def create_app(test_config=None):
                         skip_payments=request.form.get("skip_payments") == "1",
                     )
 
+            if any(value != "" and not _valid_column_index(value) for value in mapping.values()):
+                flash("A mapped column is outside this file. Choose the file again and review its columns.")
+                return redirect(url_for("import_csv"))
+
             bank_type = detect_bank_type(rows[header_row_index] if has_header else [])
+            if bank_type == "amex":
+                data_rows = amex_statement_rows(data_rows, rows[header_row_index], mapping)
             source_type = infer_import_source_type(bank_type, mapping)
             skip_payments = request.form.get("skip_payments") == "1"
             parsed_rows, diagnostics = parse_csv_transactions(
@@ -6092,7 +6144,7 @@ def create_app(test_config=None):
             subcategory_options_by_category = build_subcategory_options_by_category(db, g.user["id"])
             for row in parsed_rows:
                 categorized = categorize_transaction(
-                    g.user["id"], row.get("description", ""), row.get("vendor", ""), row.get("category", ""), available_category_names, db
+                    g.user["id"], row.get("description", ""), row.get("vendor", ""), row.get("csv_category_name", ""), available_category_names, db
                 )
                 row["auto_category"] = categorized["category"]
                 row["suggested_source"] = categorized["source"]
@@ -6106,6 +6158,7 @@ def create_app(test_config=None):
                 row["csv_category_match_status"] = csv_match_status
 
                 if csv_match_status == "matched":
+                    row.update(suggested_source="csv_mapped", confidence=100, confidence_label=confidence_label(100))
                     matched_name = category_lookup[normalize_description(csv_category_name)]["name"]
                     row["category"] = matched_name
                     row["category_name"] = matched_name
@@ -6175,6 +6228,9 @@ def create_app(test_config=None):
 
             return render_template(
                 "import_csv.html",
+                worksheet=worksheet,
+                totals=statement_totals(staged_rows),
+                filename=file.filename,
                 preview_rows=preview_rows,
                 mapping=mapping,
                 columns=columns,
@@ -6252,6 +6308,7 @@ def create_app(test_config=None):
             return render_template(
                 "import_csv.html",
                 preview_rows=preview_rows,
+                totals=statement_totals(parsed_rows),
                 mapping=saved_mapping or default_mapping,
                 columns=placeholder_columns_from_mapping(saved_mapping),
                 categories=category_rows,
@@ -6377,24 +6434,6 @@ def create_app(test_config=None):
         flash("Rule updated.")
         return redirect(url_for("rules"))
 
-
-    @app.route("/dev/reset-db")
-    def dev_reset_db():
-        dev_enabled = app.debug or os.environ.get("ENABLE_DEV_DB_RESET") == "1"
-        if not dev_enabled:
-            return "DEV ONLY: database reset is disabled.", 404
-
-        db = g.pop("db", None)
-        if db is not None:
-            db.close()
-
-        db_path = app.config["DATABASE"]
-        if app.config.get("DB_BACKEND") == "sqlite" and os.path.exists(db_path):
-            os.remove(db_path)
-
-        init_db()
-        flash("DEV ONLY: database reset complete.")
-        return redirect(url_for("register"))
 
     with app.app_context():
         try:

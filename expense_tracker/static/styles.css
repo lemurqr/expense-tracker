@@ -1,4 +1,16 @@
 :root { color-scheme: light; }
+.nav-logout { display: inline; }
+.nav-logout button { background: transparent; color: #274690; padding: 0; font: inherit; cursor: pointer; }
+.statement-upload { display: grid; gap: 1rem; }
+.statement-upload label:not(.inline-form) { display: grid; gap: .4rem; }
+.statement-upload > button { justify-self: start; }
+.file-picker { border: 1px dashed #8193b6; border-radius: .6rem; padding: 1rem; background: #f7f9fd; }
+.file-picker input { max-width: 100%; box-sizing: border-box; background: white; }
+.file-picker small { color: #46556c; }
+.import-options { padding: .75rem; border: 1px solid #d7e1ef; border-radius: .5rem; }
+.import-options summary { color: #274690; font-weight: 600; cursor: pointer; }
+.import-options[open] > :not(summary) { margin-top: .75rem; }
+#preview-card { overflow-x: auto; }
 body { font-family: Arial, sans-serif; margin: 0; background: #f6f7fb; color: #1e2330; }
 .container { max-width: 1000px; margin: 0 auto; padding: 1rem; }
 header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }

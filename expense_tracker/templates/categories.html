@@ -12,7 +12,7 @@
     </select>
   </div>
   <div class="categories-toolbar">
-    <form method="post" class="inline-form">
+    <form method="post" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input name="name" placeholder="New category" required>
       <button type="submit">Add</button>
     </form>
@@ -53,7 +53,7 @@
         </div>
         <span class="category-top-actions">
           <a href="{{ url_for('edit_category', category_id=category.id) }}">Edit</a>
-          <form method="post" action="{{ url_for('delete_category', category_id=category.id) }}" class="inline-form">
+          <form method="post" action="{{ url_for('delete_category', category_id=category.id) }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
             <button type="submit">Delete</button>
           </form>
         </span>
@@ -66,7 +66,7 @@
             action="{{ url_for('create_subcategory', category_id=category.id) }}"
             class="inline-form subcategory-inline-form"
             id="subcategory-form-{{ category.id }}"
-          >
+          ><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
             <input name="name" placeholder="Subcategory name" required>
             <button type="submit" class="subcategory-action-button">Add</button>
             <button type="button" class="button button-secondary subcategory-cancel subcategory-action-button" data-category-id="{{ category.id }}">Cancel</button>
@@ -76,11 +76,11 @@
           <ul>
             {% for subcategory in category_subcategories %}
             <li>
-              <form method="post" action="{{ url_for('edit_subcategory', subcategory_id=subcategory.id) }}" class="inline-form">
+              <form method="post" action="{{ url_for('edit_subcategory', subcategory_id=subcategory.id) }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
                 <input name="name" value="{{ subcategory.name }}" required>
                 <button type="submit" class="subcategory-action-button">Rename</button>
               </form>
-              <form method="post" action="{{ url_for('delete_subcategory', subcategory_id=subcategory.id) }}" class="inline-form">
+              <form method="post" action="{{ url_for('delete_subcategory', subcategory_id=subcategory.id) }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
                 <button type="submit" class="subcategory-action-button">Delete</button>
               </form>
             </li>

@@ -1,6 +1,6 @@
 # Expense Tracker
 
-Simple Flask + SQLite expense tracking app with authentication, expenses CRUD, categories, monthly dashboard, CSV export, and tests.
+Household expense tracker built with Flask and PostgreSQL with authentication, expenses CRUD, categories, monthly dashboard, CSV export, and tests.
 
 ## Features
 - User registration and login
@@ -8,7 +8,7 @@ Simple Flask + SQLite expense tracking app with authentication, expenses CRUD, c
 - Category management with normalized category structure
 - Monthly summary dashboard
 - CSV export
-- CSV import with mapping UI (supports CIBC headerless format)
+- CSV and Excel statement import with column mapping and review
 - Internal signed amount model (`-` debit / `+` credit)
 - Vendor capture + vendor-derived fallback for better auto-categorization
 - Auto-categorization from category aliases + merchant keywords
@@ -90,13 +90,46 @@ Where learning comes from:
 Managing rules:
 - Open **Rules** in the navigation (`/rules`) to view key type (Vendor/Description), pattern, category, hits, last use, and source, and update/delete/disable rules.
 
-Resetting rules:
-- Delete rows from `category_rules` in SQLite, or remove the DB file for a full reset.
+Use the Rules page to disable or remove an individual rule.
 
 Configuration:
 - `ENABLE_LEARNING_RULES` Flask setting (default `True`).
 
 ## Quickstart
+
+Compose uses PostgreSQL. Set SECRET_KEY in the untracked Compose .env or host environment to a random value of at least 32 characters. Generate one locally with `python -c "import secrets; print(secrets.token_hex(32))"`. Direct Python startup needs the key in the process environment. Upgrading from the former built-in key will require a new sign-in. Set SESSION_COOKIE_SECURE=1 for HTTPS-only deployments.
+
+To build a refreshed image without restarting the running service, use `docker compose build --pull --no-cache web`.
+
+### Check the running images
+
+From PowerShell in the project folder, run `.\scripts\check_images.ps1`. Docker Scout sends package identifiers and layer digests to Docker for matching. This check reads the two running image IDs and the PostgreSQL binary version. It does not open a database connection, pull images or restart services. Review the severity counts and any high or critical findings before upgrading.
+
+The web container has a read-only filesystem with a temporary directory for uploads. Compose passes each service only the settings it needs. Keep the database password, database URL and Flask secret out of Git. Back up your data and verify the backup before updating the running database.
+
+### Verify an update before switching images
+
+Both Compose projects build PostgreSQL 16 from `docker/postgres`. The regular project keeps the existing `pgdata` volume. The check project uses temporary storage.
+
+1. Run `python scripts/backup_postgres.py` for the local `expense_tracker` database and `expense` role. Keep the verified dump and its checksum private.
+2. Run the isolated Compose checks below. Scan the resulting local images in Docker Desktop and record the image IDs for `expense-tracker-check-checks` and `expense-tracker-check-test-db` in that order.
+3. Run `python -m scripts.verify_update BACKUP_FOLDER WEB_ID DB_ID` with the dated folder name and the two IDs. This checks the expected gosu build and looks for the Perl module associated with CVE-2026-148636. It restores the dump into a disposable, network-isolated database. Compare the counts to the original backup.
+4. Run `python -m scripts.prepare_update BACKUP_FOLDER WEB_ID DB_ID` to rehearse the switch. This checks the running containers' image IDs and the name of the existing data volume through Docker. It changes only the temporary restore user's password and checks app startup, schema health and the login page on an isolated copy. No live credentials, services or database records change. Keep the original images available for rollback.
+
+Recheck the expected gosu version in the verifier when updating the Go toolchain. A subsequent rebuild can change both image IDs. Always verify the images selected for deployment.
+
+### Switch the existing local installation
+
+Only use this command for the local `expense-tracker` project, the `expense-tracker_pgdata` volume and the `expense` database role. Close the app on all devices. Replace the four placeholders with the image IDs from the successful rehearsal, using the web image first in each pair.
+
+```powershell
+python -m scripts.deploy_update NEW_WEB NEW_DB --from-images OLD_WEB OLD_DB
+```
+
+Review both image changes. Press Enter to cancel or type `UPDATE` to begin. Leave Docker Desktop and the terminal running. Web access pauses while the tool makes a fresh dump and verifies it with the reviewed images. The script changes the PostgreSQL role password and local connection settings, removes a reused test login, and starts the two images without pulling or rebuilding. It keeps the existing data volume. Application sign-in passwords stay the same. Sign in again after the switch.
+
+If the backup fails, the tool attempts to restart the original web container. If the new images fail to start, it attempts to restart the old images with the **new** database password. Each prior image has a local `rollback-<short-id>` tag. If recovery is incomplete, keep the database volume, backups, settings and images intact. Do not delete volumes or share your environment file. Share only the short status messages for troubleshooting.
+
 ### macOS / Linux
 ```bash
 python -m venv .venv
@@ -116,7 +149,7 @@ python app.py
 Open http://127.0.0.1:5000
 
 ## Database setup
-- SQLite DB path: `instance/expense_tracker.sqlite`
+- Docker Compose uses PostgreSQL through `DATABASE_URL`. Direct Python runs without that variable use `instance/expense_tracker.sqlite`.
 - The app now auto-initializes schema on startup (`python app.py`) and before auth routes are used.
 - On a fresh clone (no `instance/` folder, no DB file), first request will create the DB and all required tables.
 
@@ -140,20 +173,11 @@ docker compose -f docker-compose.yml -f docker-compose.migration.yml run --rm we
 The override mounts only `instance/expense_tracker.sqlite` at `/app/instance/expense_tracker.sqlite` and mounts it read-only. The script is standalone and reads both `SQLITE_PATH` and `DATABASE_URL` from the environment.
 If required Postgres tables are missing, start the app once so migrations run, then rerun the command.
 
-### DEV ONLY reset
-When running in debug mode, you can reset the DB safely with:
-- Browser: `http://127.0.0.1:5000/dev/reset-db`
-- Optional env flag (even if debug is off): `ENABLE_DEV_DB_RESET=1`
+## Statement import
 
-PowerShell example:
-```powershell
-$env:FLASK_DEBUG="1"
-python app.py
-# then open /dev/reset-db
-```
+Open **Import statement** and upload CSV, XLS or XLSX. Choose the payer for rows without one. Excel uses the first visible worksheet. Enter a different tab name under **Worksheet and column options** when needed. The importer reads saved values, so recalculate and save formula-based workbooks before upload.
 
-## CSV import
-Use **Import CSV** in the app navigation to upload transactions.
+Compare debit and credit totals to the statement, inspect skipped rows and edit suggestions before confirming. The upload limit is 4 MiB and 5,000 rows. Budget uploads use the existing budget CSV template.
 
 Encoding support:
 - The importer tries `utf-8-sig`, `utf-8`, `cp1252` (Windows-1252), then `latin-1`.
@@ -177,7 +201,7 @@ Debit/credit sign rule:
 - Else if credit is present and numeric, imported amount is positive (`+credit`).
 - Else the row is skipped.
 
-The importer deduplicates by `(user_id, date, normalized description, signed amount)`.
+The importer checks a household transaction hash built from date, signed amount, normalized vendor (or description) and source type.
 
 ## Generate sample data
 ```bash
@@ -195,13 +219,14 @@ pytest
 Postgres safety model for tests:
 - App runtime DB: `expense_tracker`
 - Test DB only: `expense_tracker_test`
+- Use a separate Postgres login for tests. Grant it access only to the test database.
 - `TEST_DATABASE_URL` is required and must point at `expense_tracker_test`.
 - `pytest` fails fast if `TEST_DATABASE_URL` points at `expense_tracker`.
 - Test cleanup/truncation is hard-limited to `expense_tracker_test` only.
 
-Run the test suite in an ephemeral Compose container using the dedicated test database configured in `.env`:
+Run the focused checks in a separate Compose project with temporary PostgreSQL storage. The check file supplies its own test URL. The normal web container does not receive it.
 ```bash
-docker compose run --rm web python -m pytest -q
+docker compose -p expense-tracker-check -f docker-compose.check.yml up --build --exit-code-from checks
 ```
 
 Run Postgres regression tests (requires a running Postgres and a dedicated test database URL):
@@ -223,5 +248,4 @@ TEST_DATABASE_URL=postgresql://user:pass@db:5432/expense_tracker_test
 - Works with Render or Railway Python services.
 
 ## Smoke test
-- Delete `instance/` if it exists, run `python app.py`, open `/register`, and create a user.
-- Expected: no `sqlite3.OperationalError` for missing tables.
+Use the isolated statement checks in `tests/test_statement_import.py` to exercise registration, preview, confirmation and duplicate detection.

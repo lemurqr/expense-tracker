@@ -2,7 +2,7 @@
 {% block content %}
 <section class="card">
   <h2>{{ 'Edit Expense' if expense else 'Add Expense' }}</h2>
-  <form method="post" class="form-grid" id="expense-form">
+  <form method="post" class="form-grid" id="expense-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="month" value="{{ filter_params.month if filter_params else '' }}">
     <input type="hidden" name="start" value="{{ filter_params.start if filter_params else '' }}">
     <input type="hidden" name="end" value="{{ filter_params.end if filter_params else '' }}">

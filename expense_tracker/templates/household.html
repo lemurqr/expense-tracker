@@ -12,7 +12,7 @@
 
   {% if role == 'owner' %}
   <h3>Create invite</h3>
-  <form method="post" class="inline-form">
+  <form method="post" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <label>Email (optional) <input type="email" name="invite_email" placeholder="friend@example.com"></label>
     <button type="submit">Create invite code</button>
   </form>

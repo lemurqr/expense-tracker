@@ -1,14 +1,29 @@
 {% extends 'base.html' %}
 {% block content %}
 <section class="card">
-  <h2>Import CSV</h2>
-  <p>Upload a bank CSV with or without headers. CIBC-style headerless files are supported.</p>
-  <form method="post" enctype="multipart/form-data" class="stack-form">
-    <label>CSV file
-      <input type="file" name="csv_file" accept=".csv" required>
+  <h2>Import a statement</h2>
+  <p>Choose a bank statement or expense tracker. Review the amounts, payers and suggested categories before confirming.</p>
+  <form method="post" enctype="multipart/form-data" class="statement-upload">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label class="file-picker">Statement file
+      <input type="file" name="csv_file" accept=".csv,.xls,.xlsx" required aria-describedby="file-help">
+      <small id="file-help">CSV, XLS or XLSX · Up to 4 MiB and 5,000 rows. Excel uses the first visible worksheet.</small>
     </label>
-
-    <h3>Column Mapping</h3>
+    <label>Paid by for rows without a payer
+      <select name="import_default_paid_by">
+        <option value="">Choose during review</option>
+        <option value="DK" {% if import_default_paid_by == 'DK' %}selected{% endif %}>DK</option>
+        <option value="YZ" {% if import_default_paid_by == 'YZ' %}selected{% endif %}>YZ</option>
+      </select>
+    </label>
+    <details class="import-options">
+      <summary>Worksheet and column options</summary>
+      <label>Excel worksheet name
+        <input name="worksheet" value="{{ worksheet|default('') }}" placeholder="First visible worksheet">
+      </label>
+      {% if columns %}
+      <input type="hidden" name="mapping_signature" value="{{ file_signature }}">
+      <label class="inline-form"><input type="checkbox" name="use_column_mapping" value="1"> Use these column choices when uploading the same layout again</label>
     <div class="grid-two">
       <label>Date
         <select name="map_date">
@@ -101,18 +116,22 @@
       </label>
     </div>
 
+      {% endif %}
     <label class="inline-form">
       <input type="checkbox" name="skip_payments" value="1" {% if skip_payments %}checked{% endif %}>
       Skip payment-like rows in preview
     </label>
 
+    </details>
     <button type="submit" name="action" value="preview">Preview Import</button>
   </form>
 </section>
 
 {% if detected_mode %}
 <section class="card" data-import-id="{{ preview_id }}" id="preview-card">
-  <h3>Preview</h3>
+  <h3>Review transactions</h3>
+  {% if filename %}<p>{{ filename }}{% if worksheet %} · Worksheet <strong>{{ worksheet }}</strong>{% endif %}</p>{% endif %}
+  {% if totals %}<p>All parsed rows · Debits <strong>${{ '%.2f'|format(totals.debits) }}</strong> · Credits <strong>${{ '%.2f'|format(totals.credits) }}</strong></p>{% endif %}
   <p>Showing {{ displayed_rows_count }} of {{ total_rows_count }} rows</p>
   <form method="get" action="{{ url_for('import_csv') }}" class="inline-form" id="preview-toggle-form">
     <input type="hidden" name="import_id" value="{{ preview_id }}">
@@ -136,20 +155,23 @@
   <p class="inline-form">
     <button type="button" id="select-all-preview-rows">Select all</button>
     <button type="button" id="deselect-all-preview-rows">Deselect all</button>
-    <small>Selected rows: <span id="selected-count">0</span></small>
+    <small>Selected on this page: <span id="selected-count">0</span></small>
   </p>
   <p class="legend-text">Legend: <span class="confidence-badge confidence-high">High</span> = high confidence, <span class="confidence-badge confidence-medium">Medium</span> = review, <span class="confidence-badge confidence-low">Low</span> = needs review.</p>
+  <details class="import-options"><summary>Column detection details</summary>
   <p>Detected format: <strong>{{ detected_mode }}</strong> · detected_format: <strong>{{ detected_format or 'n/a' }}</strong>{% if header_row_index is not none %} · header_row_index: <strong>{{ header_row_index }}</strong>{% endif %}{% if skipped_rows %} · skipped_rows: <strong>{{ skipped_rows }}</strong>{% endif %}</p>
   {% if parse_diagnostics %}
-  <p><strong>Parsed {{ preview_rows|length }} rows ({{ parse_diagnostics.rows_with_debit }} debit, {{ parse_diagnostics.rows_with_credit }} credit). Skipped missing amount: {{ parse_diagnostics.skipped_missing_amount }}, invalid amount parse: {{ parse_diagnostics.skipped_invalid_amount_parse }}, both debit and credit: {{ parse_diagnostics.skipped_both_debit_and_credit }}{% if parse_diagnostics.skipped_payment_rows %}, payment-like rows: {{ parse_diagnostics.skipped_payment_rows }}{% endif %}.</strong></p>
+  <p><strong>Parsed {{ total_rows_count }} rows ({{ parse_diagnostics.rows_with_debit }} debit, {{ parse_diagnostics.rows_with_credit }} credit). Skipped missing amount: {{ parse_diagnostics.skipped_missing_amount }}, invalid date: {{ parse_diagnostics.skipped_invalid_date }}, invalid amount parse: {{ parse_diagnostics.skipped_invalid_amount_parse }}, both debit and credit: {{ parse_diagnostics.skipped_both_debit_and_credit }}{% if parse_diagnostics.skipped_payment_rows %}, payment-like rows: {{ parse_diagnostics.skipped_payment_rows }}{% endif %}.</strong></p>
   {% endif %}
   <p><small>auto_mapped_fields: date=<strong>{{ auto_mapped_fields.date if auto_mapped_fields else 'None' }}</strong>, description=<strong>{{ auto_mapped_fields.description if auto_mapped_fields else 'None' }}</strong>, amount=<strong>{{ auto_mapped_fields.amount if auto_mapped_fields else 'None' }}</strong>, vendor=<strong>{{ auto_mapped_fields.vendor if auto_mapped_fields else 'None' }}</strong>, debit=<strong>{{ auto_mapped_fields.debit if auto_mapped_fields else 'None' }}</strong>, credit=<strong>{{ auto_mapped_fields.credit if auto_mapped_fields else 'None' }}</strong>, scope=<strong>{{ auto_mapped_fields.scope if auto_mapped_fields else 'None' }}</strong></small></p>
   <p><small>Detected Debit column: <strong>{{ auto_mapped_fields.debit if auto_mapped_fields and auto_mapped_fields.debit else 'None' }}</strong> · Detected Credit column: <strong>{{ auto_mapped_fields.credit if auto_mapped_fields and auto_mapped_fields.credit else 'None' }}</strong></small></p>
   {% if auto_mapping_applied %}
   <p><small>Auto-mapped CIBC headerless format: Date=1, Desc=2, Debit=3, Credit=4 (ignored extra columns).</small></p>
   {% endif %}
+  </details>
+  {% if skipped_rows %}<p role="status">{{ skipped_rows }} source row(s) were skipped. See column detection details before confirming.</p>{% endif %}
   {% if unknown_category_rows %}
-  <form method="post" class="stack-form">
+  <form method="post" class="stack-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="apply_all_mappings">
     <input type="hidden" name="import_id" value="{{ preview_id }}">
     <h4>Unknown Categories</h4>
@@ -177,10 +199,10 @@
   <style>
     .amount-input { width: 7.5rem; min-width: 6.5rem; }
   </style>
-  <form method="post" id="previewEditForm" onsubmit="return false;">
+  <form method="post" id="previewEditForm" onsubmit="return false;"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <p class="inline-form">
       <label>Paid by (default for this import)
-        <select name="import_default_paid_by" id="importDefaultPaidBy">
+        <select name="import_default_paid_by" id="importDefaultPaidBy" form="confirmImportForm">
           <option value="" {% if not import_default_paid_by %}selected{% endif %}>-- Select --</option>
           <option value="DK" {% if import_default_paid_by == 'DK' %}selected{% endif %}>DK</option>
           <option value="YZ" {% if import_default_paid_by == 'YZ' %}selected{% endif %}>YZ</option>
@@ -210,7 +232,7 @@
         </select>
       </label>
       <button type="button" id="applyCategorySelected">Apply category to selected</button>
-      <label class="inline-form"><input type="checkbox" id="lowConfidenceToggle" {% if low_confidence_filter %}checked{% endif %}> Show only low-confidence (&lt; 80)</label>
+      <label class="inline-form"><input type="checkbox" id="lowConfidenceToggle" {% if low_confidence_filter %}checked{% endif %}> Show suggestions below 80 on this page</label>
     </p>
     <table>
       <thead>
@@ -219,7 +241,7 @@
       <tbody>
         {% for row in preview_rows %}
         <tr class="preview-row" data-row-index="{{ row.row_index }}" data-row-id="{{ row.staging_id }}" data-vendor-key="{{ row.vendor_key }}" data-vendor-rule-key="{{ row.vendor_rule_key }}" data-description-rule-key="{{ row.description_rule_key }}" data-confidence="{{ row.confidence }}">
-          <td><input type="checkbox" class="row-check row-select" name="selected_row_ids" value="{{ row.staging_id }}" {% if row.selected is not defined or row.selected %}checked{% endif %}></td>
+          <td><input type="checkbox" class="row-check row-select" form="confirmImportForm" name="selected_row_ids" value="{{ row.staging_id }}" {% if row.selected is not defined or row.selected %}checked{% endif %}></td>
           <td>{{ row.date }}</td>
           <td><input type="number" step="0.01" class="amount-input" value="{{ '%.2f'|format((row.amount_override|default(None, true)) if (row.amount_override|default(None, true)) is not none else row.amount) }}"></td>
           <td>{{ row.description }}</td>
@@ -249,7 +271,7 @@
                 {% endif %}
               </option>
               {% for category in categories %}
-              <option value="{{ category.name }}" {% if row.override_category == category.name or (not row.override_category and row.category == category.name) %}selected{% endif %}>{{ category.name }}</option>
+              <option value="{{ category.name }}" {% if row.override_category == category.name %}selected{% endif %}>{{ category.name }}</option>
               {% endfor %}
             </select>
             <label class="inline-form apply-all-option" hidden>
@@ -308,7 +330,7 @@
     
   </form>
 
-  <form method="post" id="confirmImportForm">
+  <form method="post" id="confirmImportForm"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="confirm">
     <input type="hidden" name="import_id" value="{{ preview_id }}">
     <input type="hidden" name="show_all_rows" value="{{ 1 if show_all_rows else 0 }}">
@@ -328,7 +350,7 @@
     <input type="hidden" name="file_signature" value="{{ file_signature or '' }}">
     <input type="hidden" name="skip_payments" value="{{ 1 if skip_payments else 0 }}">
     <input type="hidden" name="selected_row_ids_submitted" value="1">
-    <div id="confirm-selected-row-ids"></div>
+    {% for row in preview_rows %}<input type="hidden" name="displayed_row_ids" value="{{ row.staging_id }}">{% endfor %}
     <div id="confirm-row-overrides"></div>
     <button type="submit" id="confirmImportButton">Confirm Import</button>
     <small id="confirmSaveState" class="legend-text" aria-live="polite"></small>
@@ -348,7 +370,7 @@
   {% if skipped_result_rows %}
   <details>
     <summary>View skipped rows</summary>
-    <form method="post" class="stack-form">
+    <form method="post" class="stack-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="action" value="import_skipped_selected">
       <input type="hidden" name="import_id" value="{{ preview_id }}">
       <p class="inline-form">
@@ -405,7 +427,6 @@
   const lowConfidenceHiddenInputs = document.querySelectorAll('input[name="low_confidence"]');
   const previewToggleForm = document.getElementById('preview-toggle-form');
   const previewToggleSelectedContainer = document.getElementById('preview-toggle-selected-row-ids');
-  const confirmSelectedContainer = document.getElementById('confirm-selected-row-ids');
   const applyPaidBySelectedButton = document.getElementById('applyPaidBySelected');
   const applyScopeSelectedButton = document.getElementById('applyScopeSelected');
   const importDefaultScope = document.getElementById('importDefaultScope');
@@ -421,12 +442,13 @@
   const subcategoryOptionsByCategory = {{ subcategory_options_by_category|default({}, true)|tojson }};
 
   let pendingSaveCount = 0;
+  let saveFailed = false;
   const pendingSaveWaiters = [];
 
   const setPendingSaveState = () => {
-    if (confirmImportButton) confirmImportButton.disabled = pendingSaveCount > 0;
+    if (confirmImportButton) confirmImportButton.disabled = pendingSaveCount > 0 || saveFailed;
     if (!confirmSaveState) return;
-    confirmSaveState.textContent = pendingSaveCount > 0 ? 'Saving changes...' : 'All changes saved';
+    confirmSaveState.textContent = saveFailed ? 'A change could not be saved. Reload this preview and review your edits.' : pendingSaveCount > 0 ? 'Saving changes...' : 'All changes saved';
   };
 
   const notifyPendingSaveWaiters = () => {
@@ -446,7 +468,12 @@
     pendingSaveCount += 1;
     setPendingSaveState();
     try {
-      return await callback();
+      const response = await callback();
+      if (!response.ok || response.redirected) saveFailed = true;
+      return response;
+    } catch (error) {
+      saveFailed = true;
+      throw error;
     } finally {
       pendingSaveCount = Math.max(0, pendingSaveCount - 1);
       setPendingSaveState();
@@ -460,7 +487,7 @@
     if (!rowId) return false;
     const response = await runTrackedSave(() => fetch('/import/preview/row_update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token()|tojson }} },
       body: JSON.stringify({ import_id: importId, row_id: rowId, ...payload }),
     }));
     if (!response.ok) return false;
@@ -553,7 +580,6 @@
   const updateSelectionUI = () => {
     updateSelectedCount();
     syncSelectedRowHiddenInputs(previewToggleSelectedContainer);
-    syncSelectedRowHiddenInputs(confirmSelectedContainer);
   };
 
   const skippedRowCheckboxes = () => Array.from(document.querySelectorAll('.skipped-row-select'))
@@ -572,7 +598,7 @@
     if (!importId) return;
     await runTrackedSave(() => fetch('/import/preview/selection', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token()|tojson }} },
       body: JSON.stringify({ import_id: importId, row_id: parseInt(rowId, 10), selected }),
     }));
   };
@@ -581,7 +607,7 @@
     if (!importId) return;
     await runTrackedSave(() => fetch('/import/preview/selection/bulk', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token()|tojson }} },
       body: JSON.stringify({ import_id: importId, selected, scope: 'all' }),
     }));
   };
@@ -642,7 +668,7 @@
       const payload = { match_type: matchType, match_key: matchKey, category_name: select.value, import_id: importIdInput ? importIdInput.value : '' };
       const response = await runTrackedSave(() => fetch('/import/csv/apply_override', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token()|tojson }} },
         body: JSON.stringify(payload),
       }));
 
@@ -770,7 +796,7 @@
   document.querySelectorAll('.category-select').forEach((select) => {
     select.addEventListener('change', async (event) => {
       const row = event.target.closest('.preview-row');
-      populateSubcategorySelect(row, event.target.value, '');
+      populateSubcategorySelect(row, event.target.value || event.target.dataset.originalCategory, '');
       await postRowUpdate(row, { override_category: event.target.value, override_subcategory: '' });
     });
   });
@@ -806,7 +832,7 @@
       const categoryId = categorySelect.value || '';
       const response = await runTrackedSave(() => fetch('/import/preview/category_selected', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token()|tojson }} },
         body: JSON.stringify({ import_id: importId, category_id: categoryId }),
       }));
       if (!response.ok) return;
@@ -877,6 +903,7 @@
       updateSelectionUI();
       syncCategoryOverridesForConfirm();
       await waitForPendingSaves();
+      if (saveFailed) return;
       updateSelectionUI();
       syncCategoryOverridesForConfirm();
       confirmImportForm.submit();
@@ -885,7 +912,7 @@
 
   document.querySelectorAll('.preview-row').forEach((row) => {
     const categorySelect = row.querySelector('.category-select');
-    populateSubcategorySelect(row, categorySelect ? categorySelect.value : '');
+    populateSubcategorySelect(row, categorySelect?.value || categorySelect?.dataset.originalCategory || '');
     const subcategorySelect = row.querySelector('.subcategory-select');
     if (!subcategorySelect) return;
     const preferred = subcategorySelect.dataset.currentSubcategory || subcategorySelect.dataset.originalSubcategory || '';
