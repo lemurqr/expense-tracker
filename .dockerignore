@@ -28,3 +28,9 @@ __pycache__
 .coverage
 htmlcov
 *.pyc
+
+# Database backups
+**/*.dump
+**/*.dump.enc
+**/*.partial
+**/ExpenseTrackerBackups/

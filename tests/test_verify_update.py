@@ -50,6 +50,16 @@ class UpdateChecks(unittest.TestCase):
             update.rehearse(*self.args)
         self.docker.assert_not_called()
 
+    def test_encrypted_archive_selected_and_ambiguous_legacy_blocked(self):
+        encrypted = self.archive.with_suffix(".dump.enc")
+        encrypted.write_bytes(b"ciphertext")
+        digest = hashlib.sha256(encrypted.read_bytes()).hexdigest()
+        encrypted.with_suffix(".sha256").write_text(f"{digest}  {encrypted.name}\n")
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            update.checked_archive(self.folder)
+        self.archive.unlink()
+        self.assertEqual(update.checked_archive(self.folder), encrypted)
+
     def test_changed_image_blocks_restore(self):
         self.db = "c" * 64
         with self.assertRaisesRegex(ValueError, "image changed"):

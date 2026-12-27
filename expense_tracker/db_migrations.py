@@ -912,9 +912,32 @@ def _ensure_schema_version_table(conn):
 
 
 def current_schema_version(conn):
-    _ensure_schema_version_table(conn)
+    if not table_exists(conn, "schema_version"):
+        return 0
     row = conn.execute("SELECT MAX(version) AS version FROM schema_version").fetchone()
     return int(row[0] or 0)
+
+
+def validate_runtime_role(conn):
+    """The web service must never run as the schema owner or a role administrator."""
+    allowed = conn.execute(
+        """SELECT current_user = 'expense_app' AND session_user = current_user
+           AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+           AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid)
+           AND NOT has_database_privilege(current_database(), 'CREATE')
+           AND NOT has_schema_privilege('public', 'CREATE')
+           AND NOT has_table_privilege('public.schema_version', 'INSERT, UPDATE, DELETE, TRUNCATE')
+           AND NOT EXISTS (
+               SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+                 AND (c.relowner = r.oid OR has_table_privilege(c.oid, 'TRUNCATE')))
+           FROM pg_roles r WHERE rolname = current_user"""
+    ).fetchone()
+    if not allowed or not allowed[0]:
+        raise RuntimeError("The application needs a restricted expense_app login.")
+    if current_schema_version(conn) != MIGRATIONS[-1][0]:
+        raise RuntimeError("Run the reviewed database setup before starting the web app.")
+    validate_required_schema(conn)
 
 
 def validate_required_schema(conn):
@@ -971,7 +994,6 @@ def apply_migrations_from_url(url):
 
 
 def inspect_db_health(conn):
-    _ensure_schema_version_table(conn)
     missing_tables = []
     missing_columns = {}
     missing_indexes = []

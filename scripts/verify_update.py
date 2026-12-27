@@ -23,10 +23,17 @@ def checked_archive(folder):
     if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-z0-9_-]+", folder):
         raise ValueError("Provide just the dated backup folder name.")
     base = Path.home() / "ExpenseTrackerBackups"
-    archive = base / folder / "expense_tracker.dump"
+    directory = base / folder
+    archive = directory / "expense_tracker.dump.enc"
+    legacy = directory / "expense_tracker.dump"
+    if not archive.exists() and not archive.is_symlink() and not archive.with_suffix(".sha256").exists():
+        archive = legacy
+    elif legacy.exists():
+        raise ValueError("Ambiguous backup folder. Keep encrypted and legacy dumps separate.")
     checksum = archive.with_suffix(".sha256")
-    for path in (archive, checksum):
-        if not path.resolve().is_relative_to(base.resolve()):
+    for path in (base, directory, archive, checksum):
+        if (path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+                or not path.resolve().is_relative_to(base.resolve())):
             raise ValueError("Backup must be inside ExpenseTrackerBackups.")
     with archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()

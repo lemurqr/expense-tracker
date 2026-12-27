@@ -18,9 +18,9 @@ class PrepareChecks(unittest.TestCase):
         self.versions = "\n".join(map(str, range(1, 17)))
 
     def test_change_only_in_restore_and_send_password_over_stdin(self):
-        self.docker.side_effect = [self.versions, "", ""]
+        self.docker.side_effect = [self.versions, "", "", ""]
         prep.check_restored_app(self.target, self.web)
-        schema, change, web = self.docker.call_args_list
+        schema, change, setup, web = self.docker.call_args_list
         for call in (schema, change):
             self.assertIn(self.target, call.args)
             self.assertIn(backup.TEST_DB, call.args)
@@ -28,7 +28,15 @@ class PrepareChecks(unittest.TestCase):
         self.assertIn(r"\password restore_check", change.args)
         secret = web.kwargs["input_bytes"]
         self.assertEqual(len(secret.strip()), 64)
-        self.assertEqual(change.kwargs["input_bytes"], secret * 2)
+        owner, runtime = setup.kwargs["input_bytes"].splitlines()
+        self.assertEqual(change.kwargs["input_bytes"], (owner + b"\n") * 2)
+        self.assertEqual(secret, runtime + b"\n")
+        self.assertNotEqual(owner, runtime)
+        self.assertNotIn(owner.decode(), repr(setup.args + web.args))
+        self.assertNotIn(owner, secret)
+        self.assertIn(backup.TEST_DB, setup.args)
+        self.assertIn("--network=container:" + self.target, setup.args)
+        compile(prep.SETUP, "<schema setup>", "exec")
         self.assertNotIn(secret.decode().strip(), repr(change.args + web.args))
         self.assertIn("--network=container:" + self.target, web.args)
         self.assertIn("--read-only", web.args)
@@ -37,11 +45,11 @@ class PrepareChecks(unittest.TestCase):
         compile(prep.WEB_CHECK, "<isolated web check>", "exec")
 
     def test_already_upgraded_schema_is_accepted_but_newer_versions_stop(self):
-        self.docker.side_effect = [self.versions + "\n17", "", "", self.versions + "\n17\n18"]
+        self.docker.side_effect = [self.versions + "\n17", "", "", "", self.versions + "\n17\n18"]
         prep.check_restored_app(self.target, self.web)
         with self.assertRaisesRegex(RuntimeError, "schema"):
             prep.check_restored_app(self.target, self.web)
-        self.assertEqual(self.docker.call_count, 4)
+        self.assertEqual(self.docker.call_count, 5)
 
     def test_schema_mismatch_stops_before_password_change(self):
         self.docker.return_value = self.versions.split("\n", 1)[1]

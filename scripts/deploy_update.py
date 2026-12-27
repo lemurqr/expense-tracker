@@ -11,8 +11,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scripts.backup_postgres import ROOT, backup, docker
-from scripts.prepare_update import check_restored_app, current_images
+from scripts.backup_postgres import ROOT, backup, backup_passphrase, docker
+from scripts.prepare_update import SETUP, check_restored_app, current_images, isolated_python
 from scripts.verify_update import checked_image
 
 
@@ -33,16 +33,24 @@ def credentials(original, password):
             raise RuntimeError("Unexpected or duplicate environment setting.")
         values[key] = value
     old = values.get("POSTGRES_PASSWORD", "")
+    legacy = values.get("DATABASE_URL") == f"postgresql://expense:{old}@db:5432/expense_tracker"
+    app_url = values.get("APP_DATABASE_URL", "")
     if (not re.fullmatch(r"[A-Za-z0-9_+-]+", old)
             or values.get("POSTGRES_USER") != "expense"
             or values.get("POSTGRES_DB") != "expense_tracker"
-            or values.get("DATABASE_URL") != f"postgresql://expense:{old}@db:5432/expense_tracker"
+            or (legacy and "APP_DATABASE_URL" in values)
+            or (not legacy and ("DATABASE_URL" in values or not re.fullmatch(
+                r"postgresql://expense_app:[a-f0-9]{64}@db:5432/expense_tracker", app_url)))
+            or (app_url and urlsplit(app_url).password in (old, password))
             or len(values.get("SECRET_KEY", "").strip()) < 32):
         raise RuntimeError("Local credentials differ from the expected expense tracker configuration.")
-    if any(key in os.environ for key in values):
+    if any(key in os.environ for key in set(values) | {"APP_DATABASE_URL", "DATABASE_URL"}):
         raise RuntimeError("Shell variables override local settings. Use a fresh PowerShell session.")
-    replacements = {"POSTGRES_PASSWORD": password,
-                    "DATABASE_URL": f"postgresql://expense:{password}@db:5432/expense_tracker"}
+    replacements = {"POSTGRES_PASSWORD": password}
+    if legacy:
+        # Keep the independent app credential stable on later upgrades so a
+        # pre-activation failure can safely restart the original web container.
+        replacements["DATABASE_URL"] = f"postgresql://expense_app:{secrets.token_hex(32)}@db:5432/expense_tracker"
     test = urlsplit(values.get("TEST_DATABASE_URL", ""))
     if test.password == old or test.username == "expense":
         replacements["TEST_DATABASE_URL"] = ""
@@ -50,7 +58,8 @@ def credentials(original, password):
         key = line.partition("=")[0]
         if key in replacements:
             ending = line[len(line.rstrip("\r\n")):]
-            lines[i] = f"{key}={replacements[key]}{ending}" if replacements[key] else ""
+            name = "APP_DATABASE_URL" if key == "DATABASE_URL" else key
+            lines[i] = f"{name}={replacements[key]}{ending}" if replacements[key] else ""
     bom = b"\xef\xbb\xbf" if original.startswith(b"\xef\xbb\xbf") else b""
     return old, bom + "".join(lines).encode("utf-8")
 
@@ -71,15 +80,22 @@ def write_env(expected, replacement):
             temp.unlink(missing_ok=True)
 
 
-def check_config(password):
+def runtime_url(settings):
+    return next((line.split("=", 1)[1] for line in settings.decode("utf-8-sig").splitlines()
+                 if line.startswith("APP_DATABASE_URL=")), "")
+
+
+def check_config(password, settings):
     config = json.loads(docker(*COMPOSE, "config", "--format", "json"))
     db, web = (config["services"][service] for service in ("db", "web"))
     if (config["name"] != "expense-tracker" or config["volumes"]["pgdata"]["name"] != VOLUME
             or not any(m.get("source") == "pgdata" and m["target"] == "/var/lib/postgresql/data"
                        and m["type"] == "volume" for m in db["volumes"])
             or db["environment"]["POSTGRES_PASSWORD"] != password
-            or web["environment"]["DATABASE_URL"] != f"postgresql://expense:{password}@db:5432/expense_tracker"
-            or "TEST_DATABASE_URL" in web["environment"]
+            or web["environment"].get("DATABASE_URL", "") != runtime_url(settings)
+            or web["environment"].get("EXPENSE_REQUIRE_POSTGRES") != "1"
+            or any(key in web["environment"] for key in ("POSTGRES_PASSWORD", "TEST_DATABASE_URL"))
+            or any(password in str(value) for value in web["environment"].values())
             or set(docker(*COMPOSE, "config", "--images").splitlines()) !=
             {"expense-tracker-web", "expense-tracker-db"}):
         raise RuntimeError("Compose settings do not match this deployment.")
@@ -120,22 +136,28 @@ def deploy(current, images, original, old, updated, password):
     db, web = current["db"][0], current["web"][0]
     if current_images() != current or ENV.read_bytes() != original:
         raise RuntimeError("Running services or local settings changed. No deployment started.")
+    passphrase = backup_passphrase(confirm=True)
     for service, image in previous.items():
         docker("image", "tag", image, f"expense-tracker-{service}:rollback-{image[7:19]}")
     print("Pausing web access for the final backup and isolated restore...", flush=True)
     try:
         docker("stop", "--time", "30", web, timeout=60)
-        backup(expected_source=db, verify_image=images["db"],
+        backup(expected_source=db, verify_image=images["db"], passphrase=passphrase,
                after_restore=lambda target: check_restored_app(target, images["web"]))
         print("Updating the local connection settings and database password...", flush=True)
         write_env(original, updated)
         try:
-            check_config(password)
+            check_config(password, updated)
         except (Exception, KeyboardInterrupt):
             write_env(updated, original)
             raise
         try:
             set_password(db, password)
+            runtime = urlsplit(runtime_url(updated)).password
+            if not runtime or runtime == password:
+                raise RuntimeError("Missing independent application password.")
+            isolated_python(db, images["web"], SETUP, "expense", "expense_tracker",
+                            secrets_input=f"{password}\n{runtime}\n")
         except (Exception, KeyboardInterrupt):
             # A lost response may mean the role has already changed.
             set_password(db, old)
@@ -173,7 +195,7 @@ def main():
     original = ENV.read_bytes()
     password = secrets.token_hex(32)
     old, updated = credentials(original, password)
-    check_config(old)
+    check_config(old, original)
     current = current_images()
     images = {"web": checked_image("checks", args.web_id), "db": checked_image("test-db", args.db_id)}
     for service, expected in zip(("web", "db"), args.from_images):
@@ -182,7 +204,8 @@ def main():
             raise RuntimeError(f"Running {service} image changed since rehearsal.")
         print(f"{service}: {before[:12]} -> {images[service][7:19]}")
     print("This will pause the app, verify a fresh backup, rotate the live database password,")
-    print("update .env, remove any shared test login and replace the two containers.")
+    print("update .env, apply pending migrations and give the web app a restricted login.")
+    print("Save the new backup passphrase in your password manager. It cannot be recovered.")
     if input("Type UPDATE to proceed, or press Enter to cancel: ") != "UPDATE":
         print("Cancelled. Nothing changed.")
         return

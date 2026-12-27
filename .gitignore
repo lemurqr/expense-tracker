@@ -22,3 +22,9 @@ archive/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Database backups
+**/*.dump
+**/*.dump.enc
+**/*.partial
+**/ExpenseTrackerBackups/
