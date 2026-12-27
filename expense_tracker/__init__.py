@@ -3369,6 +3369,34 @@ def create_app(test_config=None):
 
         return {"category": "", "confidence": 25, "source": "unknown"}
 
+    def suggest_import_category(row, available_names, db):
+        suggestion = categorize_transaction(
+            g.user["id"], row.get("description", ""), row.get("vendor", ""),
+            row.get("csv_category_name", ""), available_names, db,
+        )
+        row["auto_category"] = suggestion["category"]
+        row["suggested_source"] = suggestion["source"]
+        row["confidence"] = suggestion["confidence"]
+        row["confidence_label"] = confidence_label(suggestion["confidence"])
+
+    def update_preview_vendor(row, vendor, db):
+        vendor = vendor.strip() or derive_vendor(row.get("description", ""))
+        if vendor == row.get("vendor"):
+            return
+        row["vendor"] = vendor
+        row["vendor_key"] = normalize_text(vendor)
+        row["vendor_rule_key"] = extract_pattern(vendor, max_words=4)
+        # Statement categories (including unknown ones) require explicit mapping.
+        if row.get("csv_category_name"):
+            return
+        categories = db.execute("SELECT name FROM categories WHERE user_id = ?", (g.user["id"],)).fetchall()
+        suggest_import_category(row, [c["name"] for c in categories], db)
+        if row.get("override_category") or row.get("mapped_category_id") or row.get("category_id"):
+            return
+        row["category"] = row["category_name"] = row["auto_category"]
+        if not row.get("override_subcategory") and not row.get("csv_subcategory_name"):
+            row["subcategory"] = suggest_preview_subcategory(row, build_preview_subcategory_suggestions(db, g.user["id"]))
+
     def learn_rule(user_id, description, vendor, category_id, source):
         if not app.config.get("ENABLE_LEARNING_RULES", True):
             return
@@ -5369,7 +5397,7 @@ def create_app(test_config=None):
 
             vendor_override = (request.form.get(f"override_vendor_{row_index}", "") or "").strip()
             if vendor_override:
-                row["vendor"] = vendor_override
+                update_preview_vendor(row, vendor_override, db)
 
             update_staged_preview_row(db, record["id"], row)
 
@@ -5461,7 +5489,7 @@ def create_app(test_config=None):
             return jsonify({"ok": False, "error": "bad_row"}), 400
 
         if "vendor" in payload:
-            row["vendor"] = (payload.get("vendor") or "").strip()
+            update_preview_vendor(row, payload.get("vendor") or "", db)
         if "paid_by" in payload:
             paid_by = normalize_paid_by(payload.get("paid_by") or "")
             if paid_by:
@@ -6143,13 +6171,7 @@ def create_app(test_config=None):
             subcategory_suggestions = build_preview_subcategory_suggestions(db, g.user["id"])
             subcategory_options_by_category = build_subcategory_options_by_category(db, g.user["id"])
             for row in parsed_rows:
-                categorized = categorize_transaction(
-                    g.user["id"], row.get("description", ""), row.get("vendor", ""), row.get("csv_category_name", ""), available_category_names, db
-                )
-                row["auto_category"] = categorized["category"]
-                row["suggested_source"] = categorized["source"]
-                row["confidence"] = categorized["confidence"]
-                row["confidence_label"] = confidence_label(categorized["confidence"])
+                suggest_import_category(row, available_category_names, db)
 
                 csv_category_name, csv_matched_category_id, csv_match_status = resolve_csv_category_mapping(
                     row.get("csv_category_name", ""), category_lookup
@@ -6173,7 +6195,7 @@ def create_app(test_config=None):
                     row["confidence"] = 25
                     row["confidence_label"] = confidence_label(25)
                 else:
-                    resolved_category = categorized["category"]
+                    resolved_category = row["auto_category"]
                     row["category"] = resolved_category
                     row["category_name"] = resolved_category
                     row["category_id"] = None

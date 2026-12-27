@@ -481,15 +481,30 @@
     }
   };
 
+  // A vendor edit and a category choice can arrive close together. Save them in order.
+  const rowSaves = new WeakMap();
   const postRowUpdate = async (row, payload) => {
     if (!row || !importId) return false;
     const rowId = parseInt(row.dataset.rowId || '0', 10);
     if (!rowId) return false;
-    const response = await runTrackedSave(() => fetch('/import/preview/row_update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token()|tojson }} },
-      body: JSON.stringify({ import_id: importId, row_id: rowId, ...payload }),
-    }));
+    const previous = rowSaves.get(row);
+    const save = runTrackedSave(async () => {
+      if (previous) await previous;
+      const response = await fetch('/import/preview/row_update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token()|tojson }} },
+        body: JSON.stringify({ import_id: importId, row_id: rowId, ...payload }),
+      });
+      if (response.ok && !response.redirected && 'vendor' in payload) {
+        const updated = (await response.json()).row;
+        if (row.querySelector('.vendor-input').value === payload.vendor) {
+          refreshVendorSuggestion(row, updated);
+        }
+      }
+      return response;
+    });
+    rowSaves.set(row, save);
+    const response = await save;
     if (!response.ok) return false;
     markRowOverridden(row, true);
     return true;
@@ -619,6 +634,30 @@
     return ['confidence-low', 'badge-low'];
   };
 
+  const updateConfidence = (row, updated) => {
+    const badge = row.querySelector('.confidence-badge');
+    const source = updated.suggested_source || updated.source;
+    row.dataset.confidence = updated.confidence;
+    if (!badge) return;
+    badge.className = 'confidence-badge';
+    badge.classList.add(...badgeClassFor(source, updated.confidence));
+    badge.title = `Source: ${source}`;
+    badge.textContent = source === 'transfer' ? 'Transfer' : `${updated.confidence} (${updated.confidence_label})`;
+  };
+
+  const refreshVendorSuggestion = (row, updated) => {
+    row.dataset.vendorKey = updated.vendor_key;
+    row.dataset.vendorRuleKey = updated.vendor_rule_key;
+    row.querySelector('.vendor-input').value = updated.vendor;
+    if (updated.csv_category_name) return;
+    const select = row.querySelector('.category-select');
+    const suggested = updated.auto_category || '';
+    select.dataset.originalCategory = suggested;
+    select.options[0].textContent = `Use suggested (${suggested || 'Uncategorized'})`;
+    if (!select.value) populateSubcategorySelect(row, suggested, updated.subcategory || '');
+    updateConfidence(row, updated);
+  };
+
   const markRowOverridden = (row, isOverridden = true) => {
     if (!row) return;
     row.classList.toggle('overridden-row', isOverridden);
@@ -683,21 +722,13 @@
         if (!target) return;
         const rowCheck = target.querySelector('.row-check');
         const rowSelect = target.querySelector('.category-select');
-        const badge = target.querySelector('.confidence-badge');
 
         if (rowCheck) rowCheck.checked = true;
         if (rowSelect) {
           rowSelect.value = updated.category;
           toggleApplyAllOption(rowSelect);
         }
-        if (badge) {
-          badge.classList.remove('confidence-high', 'confidence-medium', 'confidence-low', 'confidence-transfer', 'badge-high', 'badge-medium', 'badge-low', 'badge-transfer');
-          const classes = badgeClassFor(updated.source, updated.confidence);
-          badge.classList.add(classes[0], classes[1]);
-          badge.textContent = updated.source === 'transfer' ? 'Transfer' : `${updated.confidence} (${updated.confidence_label})`;
-        }
-
-        target.dataset.confidence = updated.confidence;
+        updateConfidence(target, updated);
         markRowOverridden(target, true);
       });
 

@@ -149,6 +149,54 @@ def test_preview_confirm_preserves_hidden_rows_and_categories(postgres_test_data
         assert (row["name"], row["paid_by"], row["category_source"]) == ("Groceries", "YZ", "keyword_vendor")
 
 
+@pytest.mark.parametrize("description,statement_category,manual,expected,source", [
+    ("Unlisted merchant", "", "", "Groceries", "keyword_vendor"),
+    ("Apple Store", "", "", "Groceries", "keyword_vendor"),
+    ("Unlisted merchant", "", "Restaurants", "Restaurants", "import_override"),
+    ("Unlisted merchant", "Parking", "", "Parking", "csv_mapped"),
+])
+def test_edited_vendor_refreshes_preview_and_import(
+    postgres_test_database, description, statement_category, manual, expected, source
+):
+    app = create_app({"TESTING": True, "SECRET_KEY": "test"})
+    client = app.test_client()
+    credentials = {"username": "vendor-edit", "password": "test-pass"}
+    client.post("/register", data=credentials)
+    client.post("/login", data=credentials)
+    content = f"Date,Description,Amount,Category\n2026-03-02,{description},-12.35,{statement_category}\n"
+    preview = client.post("/import/csv", data={
+        "csv_file": (io.BytesIO(content.encode()), "statement.csv"), "import_default_paid_by": "DK",
+    })
+    import_id = re.search(rb'data-import-id="([^"]+)"', preview.data).group(1).decode()
+    row_id = re.search(rb'name="displayed_row_ids" value="(\d+)"', preview.data).group(1).decode()
+    ids = {"import_id": import_id, "row_id": row_id}
+    if manual:
+        assert client.post("/import/preview/row_update", json={**ids, "override_category": manual}).status_code == 200
+    edit = client.post("/import/preview/row_update", json={**ids, "vendor": " IGA "})
+    assert edit.status_code == 200
+    row = edit.get_json()["row"]
+    assert row["vendor_key"] == row["vendor_rule_key"] == "iga"
+    assert row["category"] == expected
+    if not statement_category:
+        assert row["auto_category"] == "Groceries"
+        assert row["suggested_source"] == "keyword_vendor"
+        assert row["confidence"] == 75
+
+    # The browser saves the vendor separately. Confirmation only sends category overrides.
+    client.post("/import/csv", data={
+        "action": "confirm", "import_id": import_id, "selected_row_ids_submitted": "1",
+        "displayed_row_ids": [row_id], "selected_row_ids": [row_id], "import_default_paid_by": "DK",
+        f"override_category_{row['row_index']}": manual,
+    })
+    with app.app_context():
+        saved = app.get_db().execute(
+            "SELECT e.vendor, c.name, e.category_source FROM expenses e "
+            "LEFT JOIN categories c ON e.category_id = c.id WHERE e.description = ?", (description,)
+        ).fetchone()
+        assert saved is not None
+        assert (saved["vendor"], saved["name"], saved["category_source"]) == ("IGA", expected, source)
+
+
 def test_budget_confirmation_requires_a_validated_preview(postgres_test_database):
     app = create_app({"TESTING": True, "SECRET_KEY": "test"})
     client = app.test_client()
