@@ -5605,11 +5605,13 @@ def test_two_users_in_same_household_see_same_expenses(client):
     register(client, "dk", "password")
     login(client, "dk", "password")
 
-    client.post(
+    created = client.post(
         "/expenses/new",
-        data={"date": "2026-02-10", "amount": "-25", "paid_by": "DK", "category_id": "", "description": "Shared Pizza"},
-        follow_redirects=True,
+        data={"date": "2026-02-10", "amount": "-25", "paid_by": "DK", "vendor": "Pizzeria", "description": "Shared Pizza"},
     )
+    assert created.status_code == 302
+    period = "/dashboard?start=2026-02-01&end=2026-02-28"
+    assert b"Shared Pizza" in client.get(period).data
 
     owner_household = client.get("/household")
     assert owner_household.status_code == 200
@@ -5620,10 +5622,11 @@ def test_two_users_in_same_household_see_same_expenses(client):
 
     client.post("/logout", follow_redirects=True)
     login(client, "yz", "password")
+    assert b"Shared Pizza" not in client.get(period).data
     join_response = client.post("/household/join", data={"code": code, "confirm_join": "1"}, follow_redirects=True)
     assert b"Joined household successfully" in join_response.data
 
-    dashboard = client.get("/dashboard?start=2026-02-01&end=2026-02-28")
+    dashboard = client.get(period)
     assert b"Shared Pizza" in dashboard.data
 
 

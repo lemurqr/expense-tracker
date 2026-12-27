@@ -128,6 +128,39 @@ def test_join_preserves_both_personal_and_shared_history(app):
         assert db.execute("SELECT status FROM household_invites").fetchone()["status"] == "pending"
 
 
+@pytest.mark.parametrize("record", ["budget", "settlement", "preview"])
+def test_other_financial_records_also_prevent_join(app, record):
+    owner, guest = account(app, "owner"), account(app, "guest")
+    code = invite(owner)
+    with app.app_context():
+        db = app.get_db()
+        original = membership(db, "guest")
+        uid, hid, _ = original
+        if record == "budget":
+            db.execute(
+                """INSERT INTO monthly_budgets
+                   (household_id, month, view_mode, scope_mode, category_id, budget_type, budget_amount)
+                   SELECT ?, '2026-01', 'monthly', 'shared', id, 'fixed', 100
+                   FROM categories WHERE user_id = ? LIMIT 1""", (hid, uid)
+            )
+        elif record == "settlement":
+            db.execute(
+                """INSERT INTO settlement_payments (household_id, date, from_person, to_person, amount, created_at)
+                   VALUES (?, '2026-01-01', 'DK', 'YZ', 50, '2026-01-01')""", (hid,)
+            )
+        else:
+            db.execute(
+                """INSERT INTO import_staging (import_id, household_id, user_id, created_at, row_json)
+                   VALUES ('preview', ?, ?, '2026-01-01', '{}')""", (hid, uid)
+            )
+        db.commit()
+    assert b"unchanged" in join(guest, code)
+    with app.app_context():
+        db = app.get_db()
+        assert membership(db, "guest") == original
+        assert db.execute("SELECT status FROM household_invites").fetchone()["status"] == "pending"
+
+
 def test_owner_cannot_abandon_members_and_departing_invites_are_revoked(app):
     owner, guest, other = (account(app, name) for name in ("owner", "guest", "other"))
     old_code = invite(guest, "other")
