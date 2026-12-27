@@ -803,7 +803,7 @@ def test_register_login_logout(client):
     response = login(client)
     assert b"Dashboard" in response.data
 
-    response = client.get("/logout", follow_redirects=True)
+    response = client.post("/logout", follow_redirects=True)
     assert b"Login" in response.data
 
 
@@ -5568,7 +5568,7 @@ def test_bulk_actions_prevent_cross_user_modification(client):
         data={"date": "2026-02-10", "amount": "50", "category_id": "", "description": "Owner Row"},
         follow_redirects=True,
     )
-    client.get("/logout")
+    client.post("/logout")
 
     login(client, username="user2", password="password")
     client.post(
@@ -5620,7 +5620,7 @@ def test_two_users_in_same_household_see_same_expenses(client):
         db = client.application.get_db()
         code = db.execute("SELECT code FROM household_invites ORDER BY id DESC LIMIT 1").fetchone()["code"]
 
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
     register(client, "yz", "password")
     login(client, "yz", "password")
     join_response = client.post("/household/join", data={"code": code}, follow_redirects=True)
@@ -5642,7 +5642,7 @@ def test_user_outside_household_cannot_access_expense_detail(client):
         db = client.application.get_db()
         expense_id = db.execute("SELECT id FROM expenses WHERE description = 'Secret Expense'").fetchone()["id"]
 
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
     register(client, "outsider", "password")
     login(client, "outsider", "password")
 
@@ -5804,41 +5804,9 @@ def test_app_auto_initializes_database_on_first_request(tmp_path: Path):
     assert {"users", "categories", "expenses", "category_rules", "audit_logs"}.issubset(tables)
 
 
-def test_dev_reset_db_route_requires_debug_flag(client):
-    response = client.get("/dev/reset-db")
-    assert response.status_code == 404
-    assert b"DEV ONLY" in response.data
-
-
-def test_dev_reset_db_route_recreates_database(tmp_path: Path):
-    db_path = tmp_path / "dev" / "expense_tracker.sqlite"
-    app = create_app(
-        {
-            "TESTING": True,
-            "DEBUG": True,
-            "SECRET_KEY": "test",
-            "DATABASE": str(db_path),
-        }
-    )
-    client = app.test_client()
-
-    register(client, "reset-user", "password")
-
-    with app.app_context():
-        db = app.get_db()
-        user_count_before = db.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-    assert user_count_before == 1
-
-    response = client.get("/dev/reset-db", follow_redirects=True)
-
-    assert response.status_code == 200
-    assert b"DEV ONLY: database reset complete" in response.data
-    assert b"Register" in response.data
-
-    with app.app_context():
-        db = app.get_db()
-        user_count_after = db.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-    assert user_count_after == 0
+def test_database_maintenance_is_unavailable_over_http(client):
+    for path in ("/dev/reset-db", "/init-db"):
+        assert client.get(path).status_code == 404
 
 
 def test_import_preview_creates_staging_rows_and_returns_import_id(client):

@@ -14,7 +14,7 @@
         <td>{{ "Vendor" if rule.key_type == "vendor" else "Description" }}</td>
         <td>{{ rule.pattern }}</td>
         <td>
-          <form method="post" action="{{ url_for('update_rule', rule_id=rule.id) }}" class="inline-form">
+          <form method="post" action="{{ url_for('update_rule', rule_id=rule.id) }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
             <select name="category_id">
               {% for category in categories %}
               <option value="{{ category.id }}" {% if category.name == rule.category %}selected{% endif %}>{{ category.name }}</option>
@@ -31,7 +31,7 @@
         <td>{{ rule.last_used_at or '-' }}</td>
         <td>{{ rule.source }}</td>
         <td>
-          <form method="post" action="{{ url_for('delete_rule', rule_id=rule.id) }}" class="inline-form" onsubmit="return confirm('Delete this rule?');">
+          <form method="post" action="{{ url_for('delete_rule', rule_id=rule.id) }}" class="inline-form" onsubmit="return confirm('Delete this rule?');"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
             <button type="submit">Delete</button>
           </form>
         </td>

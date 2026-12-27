@@ -10,8 +10,15 @@ instance
 Archive
 scout-export
 expense-tracker-scout-export.zip
-*.xls
-*_csv.csv
+**/*.xls
+**/*.xlsx
+**/*.xlsm
+**/*.csv
+!tests/fixtures/*.csv
+**/*.sqlite*
+**/*.db
+.vs
+skills
 .pytest_cache
 **/.pytest_cache
 __pycache__

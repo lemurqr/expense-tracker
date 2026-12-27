@@ -3,7 +3,7 @@
 <section class="card">
   <h2>Import budget CSV</h2>
   <p>Upload your budget file, review the preview, then confirm import.</p>
-  <form method="post" enctype="multipart/form-data" class="inline-form">
+  <form method="post" enctype="multipart/form-data" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="preview">
     <label>CSV file <input type="file" name="csv_file" accept=".csv" required></label>
     <button type="submit">Preview import</button>
@@ -61,9 +61,9 @@
   </div>
   {% endif %}
 
-  <form method="post" class="inline-form">
+  <form method="post" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="import">
-    <input type="hidden" name="preview_payload" value='{{ preview.valid_rows|tojson }}'>
+    <input type="hidden" name="preview_payload" value='{{ preview.token }}'>
     <button type="submit" {% if not preview.valid_rows %}disabled{% endif %}>Import {{ preview.valid_rows|length }} valid row(s)</button>
   </form>
 </section>

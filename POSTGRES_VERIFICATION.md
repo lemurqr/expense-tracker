@@ -10,9 +10,9 @@ Safety split:
 Pytest note:
 - `TEST_DATABASE_URL` must be set to the dedicated `expense_tracker_test` database. The test harness fails fast for the runtime database or any other database name.
 
-Run tests in an ephemeral container:
+Run focused tests with a separate temporary PostgreSQL container. The test project provides its own test credentials and does not mount the live volume.
 ```bash
-docker compose run --rm web python -m pytest -q
+docker compose -p expense-tracker-check -f docker-compose.check.yml up --build --exit-code-from checks
 ```
 
 One-time SQLite -> Postgres migration:
@@ -35,7 +35,4 @@ Expected:
 - `/health/db` returns `{ "ok": true, ... }`.
 
 
-Test database check:
-```bash
-docker compose exec db psql -U "$POSTGRES_USER" -d postgres -c "SELECT datname FROM pg_database WHERE datname IN ('expense_tracker','expense_tracker_test');"
-```
+The test database lives only in the isolated project. Its data is discarded when the test database container stops.

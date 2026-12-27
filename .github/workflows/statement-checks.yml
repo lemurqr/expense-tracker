@@ -1,0 +1,30 @@
+name: Statement import and image checks
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 13 * * 5'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Run focused Postgres and import checks
+        run: >
+          docker compose -p expense-tracker-check -f docker-compose.check.yml
+          up --build --exit-code-from checks
+      - name: Check both images for fixable high and critical advisories
+        if: success() || failure()
+        run: |
+          status=0
+          for image in expense-tracker-check-test-db expense-tracker-check-checks; do
+            echo "Checking $image"
+            docker save "$image" -o "$RUNNER_TEMP/expense-check.tar"
+            docker run --rm -v "$RUNNER_TEMP/expense-check.tar:/image.tar:ro" aquasec/trivy:0.77.0 image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || status=1
+          done
+          exit "$status"

@@ -2,7 +2,7 @@
 {% block content %}
 <section class="card">
   <h2>Join Household</h2>
-  <form method="post" class="inline-form">
+  <form method="post" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <label>Invite code <input type="text" name="code" required></label>
     <button type="submit">Join</button>
   </form>

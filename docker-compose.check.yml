@@ -1,0 +1,40 @@
+# Standalone check only. Never combine this file with the live Compose file.
+name: expense-tracker-check
+services:
+  test-db:
+    build:
+      context: ./docker/postgres
+      pull: true
+      no_cache: true
+    environment:
+      POSTGRES_DB: expense_tracker_test
+      POSTGRES_USER: test_user
+      POSTGRES_PASSWORD: disposable_test_password
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "test_user", "-d", "expense_tracker_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  checks:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    build:
+      context: .
+      pull: true
+      no_cache: true
+    environment:
+      TEST_DATABASE_URL: postgresql://test_user:disposable_test_password@test-db:5432/expense_tracker_test
+    depends_on:
+      test-db:
+        condition: service_healthy
+    command: python -m pytest -q -p no:cacheprovider tests/test_statement_import.py tests/test_postgres_test_db_safety.py
+
+networks:
+  default:
+    internal: true

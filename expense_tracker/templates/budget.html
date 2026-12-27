@@ -82,7 +82,7 @@
         {% endif %}
       </div>
     </div>
-    <form method="post" action="{{ url_for('save_budget_settings') }}" id="budget-settings-form">
+    <form method="post" action="{{ url_for('save_budget_settings') }}" id="budget-settings-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="month" value="{{ month_value }}">
       <input type="hidden" name="view" value="{{ view_mode }}">
       <input type="hidden" name="scope" value="{{ scope_mode }}">
@@ -194,19 +194,19 @@
     </form>
 
     {% if period_mode == 'single' %}
-    <form method="post" action="{{ url_for('copy_budget_from_last_month') }}" class="inline-form">
+    <form method="post" action="{{ url_for('copy_budget_from_last_month') }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="month" value="{{ month_value }}">
       <input type="hidden" name="view" value="{{ view_mode }}">
       <input type="hidden" name="scope" value="{{ scope_mode }}">
       <button type="submit">Copy from last month ({{ last_month }})</button>
     </form>
-    <form method="post" action="{{ url_for('copy_budget_to_next_month') }}" class="inline-form">
+    <form method="post" action="{{ url_for('copy_budget_to_next_month') }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="month" value="{{ month_value }}">
       <input type="hidden" name="view" value="{{ view_mode }}">
       <input type="hidden" name="scope" value="{{ scope_mode }}">
       <button type="submit">Copy this month to next month</button>
     </form>
-    <form method="post" action="{{ url_for('copy_budget_to_remaining_year') }}" class="inline-form">
+    <form method="post" action="{{ url_for('copy_budget_to_remaining_year') }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="month" value="{{ month_value }}">
       <input type="hidden" name="view" value="{{ view_mode }}">
       <input type="hidden" name="scope" value="{{ scope_mode }}">
