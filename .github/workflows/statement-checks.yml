@@ -25,6 +25,10 @@ jobs:
         run: >
           docker compose -p expense-tracker-check -f docker-compose.check.yml
           up --build --exit-code-from checks
+      - name: Rehearse an encrypted restore with synthetic records
+        run: |
+          source "$RUNNER_TEMP/backup-tools/bin/activate"
+          python -m tests.check_backup_roundtrip
       - name: Check both images for fixable high and critical advisories
         if: success() || failure()
         run: |

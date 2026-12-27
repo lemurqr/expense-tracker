@@ -1,5 +1,6 @@
 """Save a local pg_dump and prove it restores in an isolated PostgreSQL 16 container."""
 
+from contextlib import contextmanager
 import base64
 import getpass
 import hashlib
@@ -73,14 +74,15 @@ def docker(*args, stdin=None, stdout=subprocess.PIPE, timeout=600, input_bytes=N
     return result.stdout.decode("utf-8").strip() if result.stdout is not None else ""
 
 
-def verify(archive, image, source, *, after_restore=None, passphrase=None):
-    dump = archive_bytes(archive, passphrase)
+@contextmanager
+def temporary_database(image, source):
     # Use the exact installed server version. No Compose network, ports or live mounts.
+    password = secrets.token_hex(24)
     target = docker(
         "run", "--detach", "--rm", "--pull=never", "--network=none", "--log-driver=none",
         "--tmpfs", "/var/lib/postgresql/data:rw,nosuid,nodev,size=1g",
         "-e", f"POSTGRES_DB={TEST_DB}", "-e", "POSTGRES_USER=restore_check",
-        "-e", "POSTGRES_PASSWORD=" + secrets.token_hex(24), image,
+        "-e", "POSTGRES_PASSWORD=" + password, image,
     )
     if not re.fullmatch(r"[0-9a-f]{64}", target) or target == source:
         raise RuntimeError("Could not confirm a separate restore container.")
@@ -97,6 +99,15 @@ def verify(archive, image, source, *, after_restore=None, passphrase=None):
                 time.sleep(1)
         else:
             raise RuntimeError("Temporary PostgreSQL server did not become ready.")
+        yield target, connection, password
+    finally:
+        # Only the fresh container returned above is stopped. Docker removes it automatically.
+        docker("stop", "--time", "20", target, timeout=40)
+
+
+def verify(archive, image, source, *, after_restore=None, passphrase=None):
+    dump = archive_bytes(archive, passphrase)
+    with temporary_database(image, source) as (target, connection, _):
         docker("exec", "-i", target, "pg_restore", *connection, "--single-transaction",
                "--no-owner", "--no-privileges", "--exit-on-error", input_bytes=dump)
         result = docker(
@@ -113,9 +124,12 @@ def verify(archive, image, source, *, after_restore=None, passphrase=None):
         print(f"Restored {users} users, {expenses} expenses, {categories} categories, {budgets} budgets.")
         if after_restore is not None:
             after_restore(target)
-    finally:
-        # Only the fresh container returned above is stopped. Docker removes it automatically.
-        docker("stop", "--time", "20", target, timeout=40)
+
+
+def encrypted_dump(dump, salt, box):
+    if not dump.startswith(b"PGDMP"):
+        raise RuntimeError("Invalid PostgreSQL backup output.")
+    return MAGIC + salt + box.encrypt(dump)
 
 
 def backup(*, expected_source=None, verify_image=None, after_restore=None, passphrase=None):
@@ -144,9 +158,7 @@ def backup(*, expected_source=None, verify_image=None, after_restore=None, passp
     dump = docker("exec", source, "pg_dump", "-w", "-U", "expense", "-d", "expense_tracker",
                   "--exclude-table-data=public.auth_sessions", "--exclude-table-data=public.auth_limits",
                   "--format=custom", "--lock-wait-timeout=10s", binary=True)
-    if not dump.startswith(b"PGDMP"):
-        raise RuntimeError("Invalid PostgreSQL backup output.")
-    encrypted = MAGIC + salt + box.encrypt(dump)
+    encrypted = encrypted_dump(dump, salt, box)
     del dump
     with partial.open("xb") as output:
         output.write(encrypted)
