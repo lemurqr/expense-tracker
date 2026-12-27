@@ -43,11 +43,11 @@ def client(app):
     return app.test_client()
 
 
-def register(client, username="user1", password="password"):
+def register(client, username="user1", password="fixture passphrase 2026"):
     return create_test_user(client.application, username, password)
 
 
-def login(client, username="user1", password="password"):
+def login(client, username="user1", password="fixture passphrase 2026"):
     return client.post("/login", data={"username": username, "password": password}, follow_redirects=True)
 
 
@@ -797,7 +797,7 @@ def test_register_login_logout(client):
         db = client.application.get_db()
         user = db.execute("SELECT password_hash FROM users WHERE username = ?", ("user1",)).fetchone()
     assert user is not None
-    assert user["password_hash"] != "password"
+    assert user["password_hash"] != "fixture passphrase 2026"
     assert user["password_hash"].startswith("scrypt:")
 
     response = login(client)
@@ -5559,10 +5559,10 @@ def test_bulk_update_scope_sets_selected_rows(client):
     assert all(row["scope"] == "yz_personal" for row in rows)
 
 def test_bulk_actions_prevent_cross_user_modification(client):
-    register(client, username="user1", password="password")
-    register(client, username="user2", password="password")
+    register(client, username="user1", password="fixture passphrase 2026")
+    register(client, username="user2", password="fixture passphrase 2026")
 
-    login(client, username="user1", password="password")
+    login(client, username="user1", password="fixture passphrase 2026")
     client.post(
         "/expenses/new",
         data={"date": "2026-02-10", "amount": "50", "category_id": "", "description": "Owner Row"},
@@ -5570,7 +5570,7 @@ def test_bulk_actions_prevent_cross_user_modification(client):
     )
     client.post("/logout")
 
-    login(client, username="user2", password="password")
+    login(client, username="user2", password="fixture passphrase 2026")
     client.post(
         "/expenses/new",
         data={"date": "2026-02-11", "amount": "60", "category_id": "", "description": "Other Row"},
@@ -5602,8 +5602,8 @@ def test_bulk_actions_prevent_cross_user_modification(client):
 
 
 def test_two_users_in_same_household_see_same_expenses(client):
-    register(client, "dk", "password")
-    login(client, "dk", "password")
+    register(client, "dk", "fixture passphrase 2026")
+    login(client, "dk", "fixture passphrase 2026")
 
     created = client.post(
         "/expenses/new",
@@ -5615,13 +5615,13 @@ def test_two_users_in_same_household_see_same_expenses(client):
 
     owner_household = client.get("/household")
     assert owner_household.status_code == 200
-    register(client, "yz", "password")
+    register(client, "yz", "fixture passphrase 2026")
     create_invite = client.post("/household", data={"invite_username": "yz", "confirm_share": "1"})
     assert b"Invite created" in create_invite.data
     code = re.search(rb'id="invite-code">([a-f0-9]+)<', create_invite.data).group(1).decode()
 
     client.post("/logout", follow_redirects=True)
-    login(client, "yz", "password")
+    login(client, "yz", "fixture passphrase 2026")
     assert b"Shared Pizza" not in client.get(period).data
     join_response = client.post("/household/join", data={"code": code, "confirm_join": "1"}, follow_redirects=True)
     assert b"Joined household successfully" in join_response.data
@@ -5631,8 +5631,8 @@ def test_two_users_in_same_household_see_same_expenses(client):
 
 
 def test_user_outside_household_cannot_access_expense_detail(client):
-    register(client, "dk2", "password")
-    login(client, "dk2", "password")
+    register(client, "dk2", "fixture passphrase 2026")
+    login(client, "dk2", "fixture passphrase 2026")
     client.post(
         "/expenses/new",
         data={"date": "2026-02-10", "amount": "-25", "paid_by": "DK", "category_id": "", "description": "Secret Expense"},
@@ -5643,16 +5643,16 @@ def test_user_outside_household_cannot_access_expense_detail(client):
         expense_id = db.execute("SELECT id FROM expenses WHERE description = 'Secret Expense'").fetchone()["id"]
 
     client.post("/logout", follow_redirects=True)
-    register(client, "outsider", "password")
-    login(client, "outsider", "password")
+    register(client, "outsider", "fixture passphrase 2026")
+    login(client, "outsider", "fixture passphrase 2026")
 
     detail = client.get(f"/expenses/{expense_id}", follow_redirects=True)
     assert b"Expense not found" in detail.data
 
 
 def test_audit_log_tracks_create_edit_delete_and_import(client):
-    register(client, "auditor", "password")
-    login(client, "auditor", "password")
+    register(client, "auditor", "fixture passphrase 2026")
+    login(client, "auditor", "fixture passphrase 2026")
 
     client.post(
         "/expenses/new",
@@ -5843,9 +5843,8 @@ def test_import_confirm_works_when_session_cleared(client):
     )
     import_id = preview.get_data(as_text=True).split('name="import_id" value="')[1].split('"', 1)[0]
 
-    with client.session_transaction() as sess:
-        sess.clear()
-        sess["user_id"] = 1
+    client.post("/logout")
+    login(client)
 
     confirm = client.post(
         "/import/csv",
@@ -6114,13 +6113,13 @@ def test_postgres_login_default_categories_idempotent(monkeypatch):
 
     client = app.test_client()
     username = f"pg_user_{datetime.utcnow().timestamp()}"
-    register_response = register(client, username=username, password="password")
+    register_response = register(client, username=username, password="fixture passphrase 2026")
     assert register_response.exit_code == 0
 
-    first_login = login(client, username=username, password="password")
+    first_login = login(client, username=username, password="fixture passphrase 2026")
     assert first_login.status_code == 200
 
-    second_login = login(client, username=username, password="password")
+    second_login = login(client, username=username, password="fixture passphrase 2026")
     assert second_login.status_code == 200
 
     with app.app_context():

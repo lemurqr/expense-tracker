@@ -44,6 +44,8 @@ def browser_form_client(monkeypatch):
 
 
 POSTGRES_CLEANUP_TABLES = [
+    "auth_limits",
+    "auth_sessions",
     "audit_logs",
     "import_staging",
     "settlement_payments",

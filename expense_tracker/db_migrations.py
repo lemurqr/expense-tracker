@@ -8,6 +8,14 @@ from .db import connect_db, parse_database_config
 
 
 REQUIRED_TABLES = {
+    "auth_sessions": {
+        "columns": {"token_hash", "user_id", "last_seen", "started_at"},
+        "indexes": set(),
+    },
+    "auth_limits": {
+        "columns": {"bucket", "attempts", "expires_at"},
+        "indexes": set(),
+    },
     "users": {
         "columns": {"id", "username", "password_hash"},
         "indexes": set(),
@@ -852,6 +860,25 @@ def migration_016(conn):
     )
 
 
+def migration_017(conn):
+    # Runtime authentication state only. Existing accounts and financial records are unchanged.
+    ensure_table(conn, """
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            started_at BIGINT NOT NULL,
+            last_seen BIGINT NOT NULL
+        )
+    """)
+    ensure_table(conn, """
+        CREATE TABLE IF NOT EXISTS auth_limits (
+            bucket TEXT PRIMARY KEY,
+            attempts INTEGER NOT NULL,
+            expires_at BIGINT NOT NULL
+        )
+    """)
+
+
 MIGRATIONS = [
     (1, migration_001),
     (2, migration_002),
@@ -869,6 +896,7 @@ MIGRATIONS = [
     (14, migration_014),
     (15, migration_015),
     (16, migration_016),
+    (17, migration_017),
 ]
 
 

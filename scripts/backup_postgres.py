@@ -87,6 +87,7 @@ def backup(*, expected_source=None, verify_image=None, after_restore=None):
     print(f"Local backup folder: {directory}", flush=True)
     with partial.open("xb") as output:
         docker("exec", source, "pg_dump", "-w", "-U", "expense", "-d", "expense_tracker",
+               "--exclude-table-data=public.auth_sessions", "--exclude-table-data=public.auth_limits",
                "--format=custom", "--lock-wait-timeout=10s", stdout=output)
         output.flush()
         os.fsync(output.fileno())
