@@ -57,6 +57,13 @@ def test_permissions_and_repeat_setup(restricted, postgres_test_database):
         assert not db.execute("SELECT has_column_privilege('users', 'username', 'UPDATE')").fetchone()[0]
         assert not db.execute("SELECT has_schema_privilege('public', 'CREATE')").fetchone()[0]
         assert db.execute("SELECT has_column_privilege('users', 'password_hash', 'UPDATE')").fetchone()[0]
+    # Regression check for startup of the previous, owner-based release.
+    legacy_ddl = "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    with psycopg.connect(restricted) as db:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            db.execute(legacy_ddl)
+        db.rollback()
     with psycopg.connect(postgres_test_database) as owner:
+        owner.execute(legacy_ddl)
         with pytest.raises(RuntimeError, match="restricted"):
             validate_runtime_role(owner)

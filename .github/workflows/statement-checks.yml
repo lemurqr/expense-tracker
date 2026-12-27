@@ -16,6 +16,8 @@ jobs:
           persist-credentials: false
       - name: Check encrypted backups and simulated upgrades outside the web image
         run: |
+          python -m venv "$RUNNER_TEMP/backup-tools"
+          source "$RUNNER_TEMP/backup-tools/bin/activate"
           python -m pip install --only-binary=:all: -r requirements-backup.txt
           python -m unittest discover -s tests -p 'test_backup_postgres.py'
           python -m unittest discover -s tests -p 'test_*update.py'

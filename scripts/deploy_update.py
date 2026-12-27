@@ -107,14 +107,32 @@ def set_password(cid, password):
            input_bytes=f"{password}\n{password}\n".encode(), timeout=30)
 
 
-def activate(images):
+# Only the previous image of an owner-based installation can use this override.
+# No credential is placed in arguments or persisted in the Compose file.
+LEGACY_COMPOSE = b"""services:
+  web:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Missing previous database connection}
+"""
+
+
+def legacy_settings(updated, password):
+    url = runtime_url(updated)
+    line = ("APP_DATABASE_URL=" + url).encode()
+    if not url or updated.count(line) != 1:
+        raise RuntimeError("Cannot safely reconstruct legacy connection settings.")
+    return updated.replace(line, f"DATABASE_URL=postgresql://expense:{password}@db:5432/expense_tracker".encode())
+
+
+def activate(images, *, legacy=False):
     for service, image in images.items():
         tag = f"expense-tracker-{service}:latest"
         docker("image", "tag", image, tag)
         if docker("image", "inspect", "--format", "{{.Id}}", tag) != image:
             raise RuntimeError("Docker tag does not match the selected image.")
-    docker(*COMPOSE, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120",
-           timeout=180)
+    files = (*COMPOSE, "-f", "-") if legacy else COMPOSE
+    docker(*files, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120",
+           input_bytes=LEGACY_COMPOSE if legacy else None, timeout=180)
     running = current_images()
     if {s: item[1] for s, item in running.items()} != images:
         raise RuntimeError("Unexpected image after switch.")
@@ -177,7 +195,13 @@ def deploy(current, images, original, old, updated, password):
     except (Exception, KeyboardInterrupt):
         print("Startup failed. Attempting to restart the previous images with the new password.", flush=True)
         try:
-            activate(previous)
+            legacy = not runtime_url(original)
+            if legacy:
+                # Old releases issue CREATE TABLE IF NOT EXISTS on every startup.
+                # Revert only their connection format, keeping the rotated password.
+                print("Restoring the previous web image's original owner access.", flush=True)
+                write_env(updated, legacy_settings(updated, password))
+            activate(previous, legacy=legacy)
         except (Exception, KeyboardInterrupt):
             print("ROLLBACK INCOMPLETE. Keep the backup, settings and volume intact.")
             raise
@@ -205,6 +229,8 @@ def main():
         print(f"{service}: {before[:12]} -> {images[service][7:19]}")
     print("This will pause the app, verify a fresh backup, rotate the live database password,")
     print("update .env, apply pending migrations and give the web app a restricted login.")
+    if not runtime_url(original):
+        print("If startup fails, rollback restores owner access only for the previous web image.")
     print("Save the new backup passphrase in your password manager. It cannot be recovered.")
     if input("Type UPDATE to proceed, or press Enter to cancel: ") != "UPDATE":
         print("Cancelled. Nothing changed.")
