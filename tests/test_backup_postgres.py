@@ -43,6 +43,8 @@ class BackupChecks(unittest.TestCase):
             output = self.target.encode()
         elif cmd[1:3] == ["exec", SOURCE]:
             self.assertEqual(cmd[3], "pg_dump")
+            self.assertIn("--exclude-table-data=public.auth_sessions", cmd)
+            self.assertIn("--exclude-table-data=public.auth_limits", cmd)
             options["stdout"].write(self.dump)
         elif cmd[1] == "exec":
             self.assertIn(TARGET, cmd)

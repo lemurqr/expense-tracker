@@ -42,7 +42,7 @@ if app.config['DB_DATABASE_NAME'] != 'expense_tracker_test' or app.config.get('D
     sys.exit(10)
 client = app.test_client()
 health = client.get('/health/db').get_json(silent=True) or {}
-if not health.get('ok') or health.get('backend') != 'postgres':
+if not health.get('ok') or health.get('backend') != 'postgres' or health.get('schema_version') != 17:
     sys.exit(11)
 login = client.get('/login')
 if login.status_code != 200 or b'csrf' not in login.data:
@@ -55,8 +55,9 @@ def check_restored_app(target, web):
         raise ValueError("Invalid temporary container ID.")
     psql = ("psql", "-XAtw", "-U", "restore_check", "-d", TEST_DB, "-v", "ON_ERROR_STOP=1")
     versions = docker("exec", target, *psql, "-c", "SELECT version FROM schema_version ORDER BY version")
-    if versions.splitlines() != [str(n) for n in range(1, 17)]:
-        raise RuntimeError("Backup schema differs from the 16 app migrations. Review before proceeding.")
+    before_auth = [str(n) for n in range(1, 17)]
+    if versions.splitlines() not in (before_auth, before_auth + ["17"]):
+        raise RuntimeError("Unexpected backup schema. Expected migrations 1 through 16 or 17.")
     password = secrets.token_hex(32)
     print("Checking password rotation on the temporary restore...", flush=True)
     docker("exec", "-i", target, *psql, "-c", r"\password restore_check",

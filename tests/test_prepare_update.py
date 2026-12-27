@@ -36,6 +36,13 @@ class PrepareChecks(unittest.TestCase):
         self.assertNotIn("--volume", web.args)
         compile(prep.WEB_CHECK, "<isolated web check>", "exec")
 
+    def test_already_upgraded_schema_is_accepted_but_newer_versions_stop(self):
+        self.docker.side_effect = [self.versions + "\n17", "", "", self.versions + "\n17\n18"]
+        prep.check_restored_app(self.target, self.web)
+        with self.assertRaisesRegex(RuntimeError, "schema"):
+            prep.check_restored_app(self.target, self.web)
+        self.assertEqual(self.docker.call_count, 4)
+
     def test_schema_mismatch_stops_before_password_change(self):
         self.docker.return_value = self.versions.split("\n", 1)[1]
         with self.assertRaisesRegex(RuntimeError, "schema"):

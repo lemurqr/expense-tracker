@@ -13,9 +13,9 @@ def app(postgres_test_database):
 
 
 def account(app, username):
-    create_test_user(app, username, "test-password")
+    create_test_user(app, username, "household test passphrase")
     client = app.test_client()
-    assert client.post("/login", data={"username": username, "password": "test-password"}).status_code == 302
+    assert client.post("/login", data={"username": username, "password": "household test passphrase"}).status_code == 302
     return client
 
 
@@ -45,7 +45,7 @@ def test_registration_is_closed_even_with_session_token(app):
     with app.app_context():
         assert app.get_db().execute("SELECT 1 FROM users").fetchone() is None
     account(app, "guest")
-    duplicate = app.test_cli_runner().invoke(args=["create-user", "guest"], input="other\nother\n")
+    duplicate = app.test_cli_runner().invoke(args=["create-user", "guest"], input="different passphrase\ndifferent passphrase\n")
     assert duplicate.exit_code != 0 and "already exists" in duplicate.output
 
 

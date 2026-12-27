@@ -109,7 +109,7 @@ def test_web_forms_require_their_own_session_token(postgres_test_database):
     other = FlaskClient(app, app.response_class)
     login = browser.get("/login")
     token = re.search(rb'name="_csrf" value="([^"]+)"', login.data).group(1).decode()
-    credentials = {"username": "security-check", "password": "test-pass"}
+    credentials = {"username": "security-check", "password": "statement test passphrase"}
     create_test_user(app, **credentials)
     assert browser.post("/login", data=credentials).status_code == 400
     assert other.post("/login", data={**credentials, "_csrf": token}).status_code == 400
@@ -122,7 +122,7 @@ def test_web_forms_require_their_own_session_token(postgres_test_database):
 def test_preview_confirm_preserves_hidden_rows_and_categories(postgres_test_database):
     app = create_app({"TESTING": True, "SECRET_KEY": "test"})
     client = app.test_client()
-    credentials = {"username": "import-check", "password": "test-pass"}
+    credentials = {"username": "import-check", "password": "statement test passphrase"}
     create_test_user(app, **credentials)
     client.post("/login", data=credentials)
     file = workbook_file(26)
@@ -162,7 +162,7 @@ def test_edited_vendor_refreshes_preview_and_import(
 ):
     app = create_app({"TESTING": True, "SECRET_KEY": "test"})
     client = app.test_client()
-    credentials = {"username": "vendor-edit", "password": "test-pass"}
+    credentials = {"username": "vendor-edit", "password": "statement test passphrase"}
     create_test_user(app, **credentials)
     client.post("/login", data=credentials)
     content = f"Date,Description,Amount,Category\n2026-03-02,{description},-12.35,{statement_category}\n"
@@ -202,7 +202,7 @@ def test_edited_vendor_refreshes_preview_and_import(
 def test_budget_confirmation_requires_a_validated_preview(postgres_test_database):
     app = create_app({"TESTING": True, "SECRET_KEY": "test"})
     client = app.test_client()
-    credentials = {"username": "budget-check", "password": "test-pass"}
+    credentials = {"username": "budget-check", "password": "statement test passphrase"}
     create_test_user(app, **credentials)
     client.post("/login", data=credentials)
     result = client.post("/budget/import", data={"action": "import", "preview_payload": "[]"})

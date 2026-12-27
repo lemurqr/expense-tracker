@@ -26,11 +26,11 @@ def client(app):
     return app.test_client()
 
 
-def register(client, username="pguser", password="password"):
+def register(client, username="pguser", password="fixture passphrase 2026"):
     return create_test_user(client.application, username, password)
 
 
-def login(client, username="pguser", password="password"):
+def login(client, username="pguser", password="fixture passphrase 2026"):
     return client.post("/login", data={"username": username, "password": password}, follow_redirects=True)
 
 
@@ -122,10 +122,10 @@ def test_postgres_runtime_paths(client):
 
 
 def test_dashboard_loads_with_postgres_rounding(client):
-    register_response = register(client, username="pgdash", password="password")
+    register_response = register(client, username="pgdash", password="fixture passphrase 2026")
     assert register_response.exit_code == 0
 
-    login_response = login(client, username="pgdash", password="password")
+    login_response = login(client, username="pgdash", password="fixture passphrase 2026")
     assert login_response.status_code == 200
 
     with client.application.app_context():
@@ -164,10 +164,10 @@ def test_dashboard_loads_with_postgres_rounding(client):
 
 
 def test_postgres_shared_settlement_nets_positive_reimbursement(client):
-    register_response = register(client, username="pgrefund", password="password")
+    register_response = register(client, username="pgrefund", password="fixture passphrase 2026")
     assert register_response.exit_code == 0
 
-    login_response = login(client, username="pgrefund", password="password")
+    login_response = login(client, username="pgrefund", password="fixture passphrase 2026")
     assert login_response.status_code == 200
 
     with client.application.app_context():
@@ -210,8 +210,8 @@ def test_postgres_shared_settlement_nets_positive_reimbursement(client):
 
 
 def test_postgres_household_membership_and_roles(client):
-    register(client, username="dk_owner", password="password")
-    login(client, username="dk_owner", password="password")
+    register(client, username="dk_owner", password="fixture passphrase 2026")
+    login(client, username="dk_owner", password="fixture passphrase 2026")
 
     with client.application.app_context():
         db = client.application.get_db()
@@ -236,18 +236,18 @@ def test_postgres_household_membership_and_roles(client):
         assert owner_membership["role"] == "owner"
 
     client.post("/logout", follow_redirects=True)
-    register(client, username="yz_member", password="password")
-    login(client, username="yz_member", password="password")
+    register(client, username="yz_member", password="fixture passphrase 2026")
+    login(client, username="yz_member", password="fixture passphrase 2026")
     client.post("/logout", follow_redirects=True)
 
-    login(client, username="dk_owner", password="password")
+    login(client, username="dk_owner", password="fixture passphrase 2026")
     invite_response = client.post("/household", data={"confirm_share": "1", "invite_username": "yz_member"}, follow_redirects=True)
     assert b"Invite created" in invite_response.data
 
     code = re.search(rb'id="invite-code">([a-f0-9]+)<', invite_response.data).group(1).decode()
 
     client.post("/logout", follow_redirects=True)
-    login(client, username="yz_member", password="password")
+    login(client, username="yz_member", password="fixture passphrase 2026")
     join_response = client.post("/household/join", data={"code": code, "confirm_join": "1"}, follow_redirects=True)
     assert b"Joined household successfully" in join_response.data
 
@@ -267,11 +267,11 @@ def test_postgres_household_membership_and_roles(client):
         assert member_membership["role"] == "member"
 
     client.post("/logout", follow_redirects=True)
-    login(client, username="dk_owner", password="password")
+    login(client, username="dk_owner", password="fixture passphrase 2026")
     duplicate_member_invite = client.post("/household", data={"confirm_share": "1", "invite_username": "yz_member"}, follow_redirects=True)
     assert b"already in your household" in duplicate_member_invite.data.lower()
     client.post("/logout", follow_redirects=True)
-    login(client, username="yz_member", password="password")
+    login(client, username="yz_member", password="fixture passphrase 2026")
 
     member_invite = client.post("/household", data={"confirm_share": "1", "invite_username": "someone"}, follow_redirects=True)
     assert b"Only household owners can manage invitations" in member_invite.data
@@ -286,17 +286,17 @@ def test_postgres_household_membership_and_roles(client):
         assert owner_role == "owner"
 
     client.post("/logout", follow_redirects=True)
-    login(client, username="dk_owner", password="password")
+    login(client, username="dk_owner", password="fixture passphrase 2026")
     register(client, username="fresh_user")
     owner_invite = client.post("/household", data={"confirm_share": "1", "invite_username": "fresh_user"}, follow_redirects=True)
     assert b"Invite created" in owner_invite.data
 
 
 def test_postgres_manual_expense_creation(client):
-    register_response = register(client, username="pgmanual", password="password")
+    register_response = register(client, username="pgmanual", password="fixture passphrase 2026")
     assert register_response.exit_code == 0
 
-    login_response = login(client, username="pgmanual", password="password")
+    login_response = login(client, username="pgmanual", password="fixture passphrase 2026")
     assert login_response.status_code == 200
 
     with client.application.app_context():
@@ -331,8 +331,8 @@ def test_postgres_manual_expense_creation(client):
 
 
 def test_postgres_expense_forms_render_for_new_and_edit(client):
-    register(client, username="pgforms", password="password")
-    login(client, username="pgforms", password="password")
+    register(client, username="pgforms", password="fixture passphrase 2026")
+    login(client, username="pgforms", password="fixture passphrase 2026")
 
     with client.application.app_context():
         db = client.application.get_db()
@@ -360,8 +360,8 @@ def test_postgres_expense_forms_render_for_new_and_edit(client):
 
 
 def test_postgres_expense_forms_validation_rerender_is_safe(client):
-    register(client, username="pgvalidationforms", password="password")
-    login(client, username="pgvalidationforms", password="password")
+    register(client, username="pgvalidationforms", password="fixture passphrase 2026")
+    login(client, username="pgvalidationforms", password="fixture passphrase 2026")
 
     with client.application.app_context():
         db = client.application.get_db()
@@ -411,8 +411,8 @@ def test_postgres_expense_forms_validation_rerender_is_safe(client):
 
 
 def test_postgres_edit_expense_form_renders_when_split_rows_exist(client):
-    register(client, username="pgsplitforms", password="password")
-    login(client, username="pgsplitforms", password="password")
+    register(client, username="pgsplitforms", password="fixture passphrase 2026")
+    login(client, username="pgsplitforms", password="fixture passphrase 2026")
 
     with client.application.app_context():
         db = client.application.get_db()
@@ -455,8 +455,8 @@ def test_postgres_edit_expense_form_renders_when_split_rows_exist(client):
     assert edit_form.status_code == 200
 
 def test_postgres_dashboard_transaction_filters(client):
-    register(client, username="pgfilters", password="password")
-    login(client, username="pgfilters", password="password")
+    register(client, username="pgfilters", password="fixture passphrase 2026")
+    login(client, username="pgfilters", password="fixture passphrase 2026")
 
     with client.application.app_context():
         db = client.application.get_db()

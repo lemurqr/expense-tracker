@@ -148,6 +148,15 @@ python app.py
 
 Open http://127.0.0.1:5000
 
+## Account security
+
+The first sign-in after this upgrade requires your existing password. Migration 17 adds only the session and login counter tables. The backup script excludes their contents so a restore starts with everyone signed out.
+
+- Use **Change password** while signed in. Enter your current password and a new, unique passphrase of 15 to 128 characters. Changing it signs you out everywhere.
+- If you forget your password, a trusted operator with local Docker access can run `docker compose exec web flask --app app reset-password USERNAME`. Enter the new password at the hidden prompts. This ends all sessions for that account. Never put the password in the command.
+- A session expires after 30 minutes without activity or 12 hours from login, whichever comes first. Save your work before stepping away. Logout revokes the current session on the server.
+- Sign-in and current-password checks share a 15-minute window. Five failures for one username or 20 failures from one source address temporarily pause further attempts. Signing in successfully clears the account counter. Devices behind a proxy may share the source limit. The app ignores forwarded address headers.
+
 ## Accounts and household invitations
 
 Existing users can sign in as usual. Public registration is disabled. To add a new account, an operator with local Docker access can run `docker compose exec web flask --app app create-user USERNAME` and enter a password twice at the hidden prompt. Replace USERNAME with the exact login name. Use a strong, unique password.
@@ -215,9 +224,7 @@ The importer checks a household transaction hash built from date, signed amount,
 ```bash
 python generate_sample_data.py
 ```
-Login with:
-- Username: `demo`
-- Password: `demo123`
+Choose a password at the hidden prompts. Sign in as `demo` with that password.
 
 ## Run tests
 ```bash

@@ -27,9 +27,10 @@ from flask import (
     Response,
     jsonify,
 )
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import generate_password_hash
 from itsdangerous import BadData, URLSafeTimedSerializer
 
+from . import auth
 from .db import connect_db, parse_database_config
 from .db_migrations import apply_migrations, get_db_health
 from .spreadsheets import MAX_FILE_BYTES, UploadError, read_transactions
@@ -1513,6 +1514,7 @@ def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY"),
+        SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE") == "1",
         MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 512 * 1024,
@@ -3285,14 +3287,18 @@ def create_app(test_config=None):
         user_id = session.get("user_id")
         g.household_id = None
         g.household_role = None
-        if user_id is None:
-            g.user = None
-        else:
-            g.user = get_db().execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-            if g.user is not None:
-                household = get_user_household(g.user["id"])
-                g.household_id = household["household_id"]
-                g.household_role = household["role"]
+        g.user = None
+        if user_id is None or request.endpoint == "static":
+            return
+        g.user = auth.active_user(get_db())
+        if g.user is None:
+            session.clear()
+            if request.endpoint not in {"login", "logout"}:
+                flash("Your session ended. Please sign in again.")
+            return
+        household = get_user_household(g.user["id"])
+        g.household_id = household["household_id"]
+        g.household_role = household["role"]
 
     def resolve_learned_category(user_id, key_type, pattern, available_categories, db):
         if not app.config.get("ENABLE_LEARNING_RULES", True):
@@ -3474,7 +3480,6 @@ def create_app(test_config=None):
             """,
             (user_id, user_id, user_id),
         )
-        db.commit()
 
     @app.route("/")
     def index():
@@ -3489,9 +3494,7 @@ def create_app(test_config=None):
         username = username.strip()
         if not username:
             raise click.ClickException("Username is required.")
-        password = click.prompt("Password", hide_input=True, confirmation_prompt=True)
-        if not password.strip():
-            raise click.ClickException("Password is required.")
+        password = auth.prompt_password()
         db = get_db()
         try:
             db.execute(
@@ -3503,33 +3506,75 @@ def create_app(test_config=None):
             raise click.ClickException("User already exists.") from None
         user_id = db.last_insert_id()
         ensure_user_household(user_id, db)
-        ensure_default_categories(user_id)  # Commits the whole account together.
+        ensure_default_categories(user_id)
+        db.commit()
         click.echo("Account created.")
+
+    @app.cli.command("reset-password")
+    @click.argument("username")
+    def reset_password(username):
+        """Recover a local account and revoke every existing session."""
+        db = get_db()
+        user = db.execute("SELECT id FROM users WHERE username = ?", (username.strip(),)).fetchone()
+        if not user:
+            raise click.ClickException("Account not found.")
+        password = auth.prompt_password()
+        auth.reset_account_limit(db, username.strip())
+        auth.replace_password(db, user["id"], password)
+        click.echo("Password reset. All sessions for this account have ended.")
+
+    def too_many_attempts(template, retry):
+        flash(f"Too many attempts. Try again in {math.ceil(retry / 60)} minute(s).")
+        return render_template(template), 429, {"Retry-After": str(retry)}
 
     @app.route("/login", methods=("GET", "POST"))
     def login():
         if request.method == "POST":
-            username = request.form["username"].strip()
-            password = request.form["password"]
             db = get_db()
-            user = db.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-            error = None
-
-            if user is None or not check_password_hash(user["password_hash"], password):
-                error = "Incorrect username or password."
-
-            if error is None:
-                session.clear()
-                session["user_id"] = user["id"]
+            user, retry = auth.verify_credentials(
+                db, request.form.get("username", "").strip(), request.form.get("password", "")
+            )
+            if retry:
+                return too_many_attempts("login.html", retry)
+            if user is not None:
                 ensure_default_categories(user["id"])
+                auth.start_session(db, user["id"])
                 return redirect(url_for("dashboard"))
-
-            flash(error)
-
+            flash("Incorrect username or password.")
         return render_template("login.html")
+
+    @app.route("/account/password", methods=("GET", "POST"))
+    @login_required
+    def change_password():
+        if request.method == "POST":
+            db = get_db()
+            current = request.form.get("current_password", "")
+            new = request.form.get("new_password", "")
+            user, retry = auth.verify_credentials(db, g.user["username"], current)
+            if retry:
+                return too_many_attempts("change_password.html", retry)
+            if user is None or user["id"] != g.user["id"]:
+                flash("Current password is incorrect.")
+            elif new != request.form.get("confirm_password", ""):
+                flash("New passwords do not match.")
+            elif new == current:
+                flash("Choose a different password.")
+            elif error := auth.password_error(new):
+                flash(error)
+            else:
+                auth.replace_password(db, user["id"], new)
+                session.clear()
+                flash("Password changed. Sign in again on each device.")
+                return redirect(url_for("login"))
+            db.rollback()
+        return render_template("change_password.html")
 
     @app.post("/logout")
     def logout():
+        if session.get("sid"):
+            db = get_db()
+            auth.revoke_current(db)
+            db.commit()
         session.clear()
         return redirect(url_for("login"))
 

@@ -4,17 +4,19 @@ from datetime import date, timedelta
 from werkzeug.security import generate_password_hash
 
 from expense_tracker import DEFAULT_CATEGORIES, create_app
+from expense_tracker.auth import prompt_password
 
 
 def main():
+    password = prompt_password()
     app = create_app()
     with app.app_context():
         app.init_db()
         db = app.get_db()
 
         db.execute(
-            "INSERT INTO users (username, password) VALUES (?, ?)",
-            ("demo", generate_password_hash("demo123")),
+            "INSERT INTO users (username, password_hash) VALUES (?, ?)",
+            ("demo", generate_password_hash(password)),
         )
         user_id = db.execute("SELECT id FROM users WHERE username = 'demo'").fetchone()["id"]
 
@@ -35,7 +37,7 @@ def main():
             )
 
         db.commit()
-    print("Sample data generated. Login with demo / demo123")
+    print("Sample data generated. Sign in as demo with the password you just entered.")
 
 
 if __name__ == "__main__":
