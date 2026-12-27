@@ -8,6 +8,7 @@ from flask import g, render_template
 from flask.testing import FlaskClient
 from openpyxl import Workbook
 from werkzeug.datastructures import FileStorage
+from tests.conftest import create_test_user
 
 from expense_tracker import amex_statement_rows, create_app, detect_header_and_mapping, infer_category, parse_csv_transactions, spreadsheet_text
 from expense_tracker.spreadsheets import MAX_ROWS, UploadError, read_transactions
@@ -109,9 +110,10 @@ def test_web_forms_require_their_own_session_token(postgres_test_database):
     login = browser.get("/login")
     token = re.search(rb'name="_csrf" value="([^"]+)"', login.data).group(1).decode()
     credentials = {"username": "security-check", "password": "test-pass"}
-    assert browser.post("/register", data=credentials).status_code == 400
-    assert other.post("/register", data={**credentials, "_csrf": token}).status_code == 400
-    assert browser.post("/register", data={**credentials, "_csrf": token}).status_code == 302
+    create_test_user(app, **credentials)
+    assert browser.post("/login", data=credentials).status_code == 400
+    assert other.post("/login", data={**credentials, "_csrf": token}).status_code == 400
+    assert browser.post("/login", data={**credentials, "_csrf": token}).status_code == 302
     assert browser.get("/dev/reset-db").status_code == 404
     assert browser.get("/init-db").status_code == 404
     assert browser.get("/logout").status_code == 405
@@ -121,7 +123,7 @@ def test_preview_confirm_preserves_hidden_rows_and_categories(postgres_test_data
     app = create_app({"TESTING": True, "SECRET_KEY": "test"})
     client = app.test_client()
     credentials = {"username": "import-check", "password": "test-pass"}
-    client.post("/register", data=credentials)
+    create_test_user(app, **credentials)
     client.post("/login", data=credentials)
     file = workbook_file(26)
     preview = client.post("/import/csv", data={
@@ -161,7 +163,7 @@ def test_edited_vendor_refreshes_preview_and_import(
     app = create_app({"TESTING": True, "SECRET_KEY": "test"})
     client = app.test_client()
     credentials = {"username": "vendor-edit", "password": "test-pass"}
-    client.post("/register", data=credentials)
+    create_test_user(app, **credentials)
     client.post("/login", data=credentials)
     content = f"Date,Description,Amount,Category\n2026-03-02,{description},-12.35,{statement_category}\n"
     preview = client.post("/import/csv", data={
@@ -201,7 +203,7 @@ def test_budget_confirmation_requires_a_validated_preview(postgres_test_database
     app = create_app({"TESTING": True, "SECRET_KEY": "test"})
     client = app.test_client()
     credentials = {"username": "budget-check", "password": "test-pass"}
-    client.post("/register", data=credentials)
+    create_test_user(app, **credentials)
     client.post("/login", data=credentials)
     result = client.post("/budget/import", data={"action": "import", "preview_payload": "[]"})
     assert b"Please preview again" in result.data

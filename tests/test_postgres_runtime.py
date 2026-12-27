@@ -1,10 +1,11 @@
+import re
 import json
 from datetime import datetime
 
 import pytest
 
 from expense_tracker import create_app
-from tests.conftest import LIVE_DB_NAME
+from tests.conftest import create_test_user, LIVE_DB_NAME
 
 
 @pytest.fixture()
@@ -26,7 +27,7 @@ def client(app):
 
 
 def register(client, username="pguser", password="password"):
-    return client.post("/register", data={"username": username, "password": password}, follow_redirects=True)
+    return create_test_user(client.application, username, password)
 
 
 def login(client, username="pguser", password="password"):
@@ -55,7 +56,7 @@ def _ensure_household_for_user(db, user_id):
 
 def test_postgres_runtime_paths(client):
     register_response = register(client)
-    assert register_response.status_code == 200
+    assert register_response.exit_code == 0
 
     login_response = login(client)
     assert login_response.status_code == 200
@@ -122,7 +123,7 @@ def test_postgres_runtime_paths(client):
 
 def test_dashboard_loads_with_postgres_rounding(client):
     register_response = register(client, username="pgdash", password="password")
-    assert register_response.status_code == 200
+    assert register_response.exit_code == 0
 
     login_response = login(client, username="pgdash", password="password")
     assert login_response.status_code == 200
@@ -164,7 +165,7 @@ def test_dashboard_loads_with_postgres_rounding(client):
 
 def test_postgres_shared_settlement_nets_positive_reimbursement(client):
     register_response = register(client, username="pgrefund", password="password")
-    assert register_response.status_code == 200
+    assert register_response.exit_code == 0
 
     login_response = login(client, username="pgrefund", password="password")
     assert login_response.status_code == 200
@@ -208,10 +209,6 @@ def test_postgres_shared_settlement_nets_positive_reimbursement(client):
     assert "YZ→DK $70.00" in text
 
 
-def _latest_invite_code(db):
-    return db.execute("SELECT code FROM household_invites ORDER BY id DESC LIMIT 1").fetchone()["code"]
-
-
 def test_postgres_household_membership_and_roles(client):
     register(client, username="dk_owner", password="password")
     login(client, username="dk_owner", password="password")
@@ -226,7 +223,7 @@ def test_postgres_household_membership_and_roles(client):
         ).fetchone()
         assert owner_membership["role"] == "owner"
 
-    self_invite = client.post("/household", data={"invite_email": "dk_owner"}, follow_redirects=True)
+    self_invite = client.post("/household", data={"confirm_share": "1", "invite_username": "dk_owner"}, follow_redirects=True)
     assert b"cannot invite yourself" in self_invite.data.lower()
 
     with client.application.app_context():
@@ -238,22 +235,20 @@ def test_postgres_household_membership_and_roles(client):
         ).fetchone()
         assert owner_membership["role"] == "owner"
 
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
     register(client, username="yz_member", password="password")
     login(client, username="yz_member", password="password")
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
 
     login(client, username="dk_owner", password="password")
-    invite_response = client.post("/household", data={"invite_email": "yz_member"}, follow_redirects=True)
+    invite_response = client.post("/household", data={"confirm_share": "1", "invite_username": "yz_member"}, follow_redirects=True)
     assert b"Invite created" in invite_response.data
 
-    with client.application.app_context():
-        db = client.application.get_db()
-        code = _latest_invite_code(db)
+    code = re.search(rb'id="invite-code">([a-f0-9]+)<', invite_response.data).group(1).decode()
 
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
     login(client, username="yz_member", password="password")
-    join_response = client.post("/household/join", data={"code": code}, follow_redirects=True)
+    join_response = client.post("/household/join", data={"code": code, "confirm_join": "1"}, follow_redirects=True)
     assert b"Joined household successfully" in join_response.data
 
     with client.application.app_context():
@@ -271,18 +266,18 @@ def test_postgres_household_membership_and_roles(client):
         assert member_membership["household_id"] == owner_membership["household_id"]
         assert member_membership["role"] == "member"
 
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
     login(client, username="dk_owner", password="password")
-    duplicate_member_invite = client.post("/household", data={"invite_email": "yz_member"}, follow_redirects=True)
+    duplicate_member_invite = client.post("/household", data={"confirm_share": "1", "invite_username": "yz_member"}, follow_redirects=True)
     assert b"already in your household" in duplicate_member_invite.data.lower()
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
     login(client, username="yz_member", password="password")
 
-    member_invite = client.post("/household", data={"invite_email": "someone"}, follow_redirects=True)
-    assert b"Only household owner can invite members" in member_invite.data
+    member_invite = client.post("/household", data={"confirm_share": "1", "invite_username": "someone"}, follow_redirects=True)
+    assert b"Only household owners can manage invitations" in member_invite.data
 
-    second_join = client.post("/household/join", data={"code": code}, follow_redirects=True)
-    assert b"already a member of this household" in second_join.data.lower()
+    second_join = client.post("/household/join", data={"code": code, "confirm_join": "1"}, follow_redirects=True)
+    assert b"already used" in second_join.data.lower()
 
     with client.application.app_context():
         db = client.application.get_db()
@@ -290,15 +285,16 @@ def test_postgres_household_membership_and_roles(client):
         owner_role = db.execute("SELECT role FROM household_members WHERE user_id = ?", (owner["id"],)).fetchone()["role"]
         assert owner_role == "owner"
 
-    client.get("/logout", follow_redirects=True)
+    client.post("/logout", follow_redirects=True)
     login(client, username="dk_owner", password="password")
-    owner_invite = client.post("/household", data={"invite_email": "fresh_user"}, follow_redirects=True)
+    register(client, username="fresh_user")
+    owner_invite = client.post("/household", data={"confirm_share": "1", "invite_username": "fresh_user"}, follow_redirects=True)
     assert b"Invite created" in owner_invite.data
 
 
 def test_postgres_manual_expense_creation(client):
     register_response = register(client, username="pgmanual", password="password")
-    assert register_response.status_code == 200
+    assert register_response.exit_code == 0
 
     login_response = login(client, username="pgmanual", password="password")
     assert login_response.status_code == 200
