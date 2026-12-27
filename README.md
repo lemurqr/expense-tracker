@@ -3,7 +3,7 @@
 Household expense tracker built with Flask and PostgreSQL with authentication, expenses CRUD, categories, monthly dashboard, CSV export, and tests.
 
 ## Features
-- User registration and login
+- Local account creation and web login
 - Add/edit/delete expenses
 - Category management with normalized category structure
 - Monthly summary dashboard
@@ -148,6 +148,14 @@ python app.py
 
 Open http://127.0.0.1:5000
 
+## Accounts and household invitations
+
+Existing users can sign in as usual. Public registration is disabled. To add a new account, an operator with local Docker access can run `docker compose exec web flask --app app create-user USERNAME` and enter a password twice at the hidden prompt. Replace USERNAME with the exact login name. Use a strong, unique password.
+
+The owner opens **Household**, enters the existing username and confirms access to the household's full history. Personal expenses are excluded from splitting but are still visible to household members. Share the one-time code privately. The recipient signs in and confirms under **Join Household** within 24 hours. Owners can revoke pending invitations. Codes issued before this upgrade no longer work.
+
+Only a single-person household with no expenses, budgets, settlement payments or staged imports can join. The app never moves financial history during a join. For an account with existing records, keep it separate and provision a fresh account if needed.
+
 ## Database setup
 - Docker Compose uses PostgreSQL through `DATABASE_URL`. Direct Python runs without that variable use `instance/expense_tracker.sqlite`.
 - The app now auto-initializes schema on startup (`python app.py`) and before auth routes are used.
@@ -248,4 +256,4 @@ TEST_DATABASE_URL=postgresql://user:pass@db:5432/expense_tracker_test
 - Works with Render or Railway Python services.
 
 ## Smoke test
-Use the isolated statement checks in `tests/test_statement_import.py` to exercise registration, preview, confirmation and duplicate detection.
+Use the isolated statement checks in `tests/test_statement_import.py` to exercise login, preview, confirmation and duplicate detection.

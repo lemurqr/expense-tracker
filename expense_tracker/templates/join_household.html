@@ -2,9 +2,14 @@
 {% block content %}
 <section class="card">
   <h2>Join Household</h2>
-  <form method="post" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>Invite code <input type="text" name="code" required></label>
-    <button type="submit">Join</button>
+  <p>Use a code from a household owner you trust. Each code works once for the invited username and expires after 24 hours.</p>
+  <p>You can only leave an empty, one-person household. Joining never transfers existing records.</p>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>Invite code <input type="text" name="code" autocomplete="off" required></label>
+    <label><input type="checkbox" name="confirm_join" value="1" required>
+      I want to leave my empty household and share future expenses with the inviting household.</label>
+    <button type="submit">Join household</button>
   </form>
 </section>
 {% endblock %}

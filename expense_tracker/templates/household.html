@@ -11,20 +11,35 @@
   </ul>
 
   {% if role == 'owner' %}
-  <h3>Create invite</h3>
-  <form method="post" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>Email (optional) <input type="email" name="invite_email" placeholder="friend@example.com"></label>
-    <button type="submit">Create invite code</button>
-  </form>
+  {% if invite_code %}
+  <h3>Invite created</h3>
+  <p>Copy this code now and share it privately with <strong>{{ request.form.invite_username }}</strong>.
+    It is shown once and expires in 24 hours.</p>
+  <p><code id="invite-code">{{ invite_code }}</code></p>
   {% endif %}
+  <h3>Invite an existing account</h3>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>Exact username <input name="invite_username" autocomplete="off" required></label>
+    <label><input type="checkbox" name="confirm_share" value="1" required>
+      I agree to share this household’s history, including expenses marked personal, with this account.</label>
+    <button type="submit">Create single-use code</button>
+  </form>
 
-  <h3>Recent invites</h3>
+  <h3>Pending invitations</h3>
   <ul>
     {% for invite in invites %}
-      <li><code>{{ invite.code }}</code>{% if invite.email %} for {{ invite.email }}{% endif %} ({{ invite.created_at }})</li>
+      <li>
+        <form method="post" class="inline-form">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          {{ invite.username }}
+          <button type="submit" name="revoke" value="{{ invite.id }}">Revoke</button>
+        </form>
+      </li>
     {% else %}
-      <li>No invites yet.</li>
+      <li>No pending invitations.</li>
     {% endfor %}
   </ul>
+  {% endif %}
 </section>
 {% endblock %}

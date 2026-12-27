@@ -14,6 +14,15 @@ from expense_tracker.db import connect_db, parse_database_config
 from expense_tracker.db_migrations import apply_migrations
 
 
+def create_test_user(app, username, password):
+    assert app.testing and app.config["DB_DATABASE_NAME"] == TEST_DB_NAME
+    result = app.test_cli_runner().invoke(
+        args=["create-user", username], input=f"{password}\n{password}\n"
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    return result
+
+
 class FormClient(FlaskClient):
     """Send the session token supplied by the login page and authenticated forms."""
 

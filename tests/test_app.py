@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 import pytest
 import expense_tracker as expense_tracker_module
 
-from tests.conftest import LIVE_DB_NAME, get_test_postgres_url
+from tests.conftest import create_test_user, LIVE_DB_NAME, get_test_postgres_url
 
 from expense_tracker import (
     create_app,
@@ -44,7 +44,7 @@ def client(app):
 
 
 def register(client, username="user1", password="password"):
-    return client.post("/register", data={"username": username, "password": password}, follow_redirects=True)
+    return create_test_user(client.application, username, password)
 
 
 def login(client, username="user1", password="password"):
@@ -791,7 +791,7 @@ def test_dedupe_ignores_paid_by_and_category(client):
     assert b"Imported 0 transaction(s)." in second.data
 def test_register_login_logout(client):
     response = register(client)
-    assert b"Registration successful" in response.data
+    assert "Account created" in response.output
 
     with client.application.app_context():
         db = client.application.get_db()
@@ -5613,17 +5613,14 @@ def test_two_users_in_same_household_see_same_expenses(client):
 
     owner_household = client.get("/household")
     assert owner_household.status_code == 200
-    create_invite = client.post("/household", data={"invite_email": "yz@example.com"}, follow_redirects=True)
+    register(client, "yz", "password")
+    create_invite = client.post("/household", data={"invite_username": "yz", "confirm_share": "1"})
     assert b"Invite created" in create_invite.data
-
-    with client.application.app_context():
-        db = client.application.get_db()
-        code = db.execute("SELECT code FROM household_invites ORDER BY id DESC LIMIT 1").fetchone()["code"]
+    code = re.search(rb'id="invite-code">([a-f0-9]+)<', create_invite.data).group(1).decode()
 
     client.post("/logout", follow_redirects=True)
-    register(client, "yz", "password")
     login(client, "yz", "password")
-    join_response = client.post("/household/join", data={"code": code}, follow_redirects=True)
+    join_response = client.post("/household/join", data={"code": code, "confirm_join": "1"}, follow_redirects=True)
     assert b"Joined household successfully" in join_response.data
 
     dashboard = client.get("/dashboard?start=2026-02-01&end=2026-02-28")
@@ -5787,7 +5784,7 @@ def test_app_auto_initializes_database_on_first_request(tmp_path: Path):
     app = create_app({"TESTING": True, "SECRET_KEY": "test", "DATABASE": str(db_path)})
     client = app.test_client()
 
-    response = client.get("/register")
+    response = client.get("/login")
 
     assert response.status_code == 200
     assert db_path.exists()
@@ -6115,7 +6112,7 @@ def test_postgres_login_default_categories_idempotent(monkeypatch):
     client = app.test_client()
     username = f"pg_user_{datetime.utcnow().timestamp()}"
     register_response = register(client, username=username, password="password")
-    assert register_response.status_code == 200
+    assert register_response.exit_code == 0
 
     first_login = login(client, username=username, password="password")
     assert first_login.status_code == 200

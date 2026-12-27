@@ -11,9 +11,10 @@ import re
 import unicodedata
 import uuid
 from decimal import Decimal
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 
+import click
 from flask import (
     Flask,
     flash,
@@ -3238,7 +3239,7 @@ def create_app(test_config=None):
             [household_id, user_id, "owner"],
             ["household_id", "user_id"],
         )
-        db.execute("UPDATE expenses SET household_id = ? WHERE user_id = ?", (household_id, user_id))
+        db.execute("UPDATE expenses SET household_id = ? WHERE user_id = ? AND household_id IS NULL", (household_id, user_id))
         return household_id, "owner"
 
     def get_user_household(user_id, db=None):
@@ -3481,36 +3482,29 @@ def create_app(test_config=None):
             return redirect(url_for("dashboard"))
         return redirect(url_for("login"))
 
-    @app.route("/register", methods=("GET", "POST"))
-    def register():
-        if request.method == "POST":
-            username = request.form["username"].strip()
-            password = request.form["password"]
-            error = None
-            if not username:
-                error = "Username is required."
-            elif not password:
-                error = "Password is required."
-
-            if error is None:
-                try:
-                    db = get_db()
-                    db.execute(
-                        "INSERT INTO users (username, password_hash) VALUES (?, ?)",
-                        (username, generate_password_hash(password)),
-                    )
-                    db.commit()
-                    user_id = db.execute(
-                        "SELECT id FROM users WHERE username = ?", (username,)
-                    ).fetchone()["id"]
-                    ensure_default_categories(user_id)
-                    flash("Registration successful. Please login.")
-                    return redirect(url_for("login"))
-                except DB_INTEGRITY_ERRORS:
-                    error = "User already exists."
-
-            flash(error)
-        return render_template("register.html")
+    @app.cli.command("create-user")
+    @click.argument("username")
+    def create_user(username):
+        """Provision an account locally without accepting a password on the command line."""
+        username = username.strip()
+        if not username:
+            raise click.ClickException("Username is required.")
+        password = click.prompt("Password", hide_input=True, confirmation_prompt=True)
+        if not password.strip():
+            raise click.ClickException("Password is required.")
+        db = get_db()
+        try:
+            db.execute(
+                "INSERT INTO users (username, password_hash) VALUES (?, ?)",
+                (username, generate_password_hash(password)),
+            )
+        except DB_INTEGRITY_ERRORS:
+            db.rollback()
+            raise click.ClickException("User already exists.") from None
+        user_id = db.last_insert_id()
+        ensure_user_household(user_id, db)
+        ensure_default_categories(user_id)  # Commits the whole account together.
+        click.echo("Account created.")
 
     @app.route("/login", methods=("GET", "POST"))
     def login():
@@ -3539,89 +3533,136 @@ def create_app(test_config=None):
         session.clear()
         return redirect(url_for("login"))
 
+    def invite_token(user_id, code):
+        # Bind codes to an immutable account ID. Legacy plaintext codes never match.
+        return "v2:" + hashlib.sha256(f"{user_id}:{code}".encode()).hexdigest()
+
     @app.route("/household", methods=("GET", "POST"))
     @login_required
     def household_settings():
         db = get_db()
+        invite_code = None
+        now = datetime.now(timezone.utc)
         if request.method == "POST":
             if g.household_role != "owner":
-                flash("Only household owner can invite members.")
+                flash("Only household owners can manage invitations.")
                 return redirect(url_for("household_settings"))
-            invite_email = (request.form.get("invite_email") or "").strip()
-            if invite_email:
-                invite_user = db.execute(
-                    "SELECT id FROM users WHERE LOWER(username) = LOWER(?)",
-                    (invite_email,),
-                ).fetchone()
-                if invite_user and invite_user["id"] == g.user["id"]:
-                    flash("You cannot invite yourself.")
-                    return redirect(url_for("household_settings"))
-                if invite_user:
-                    existing_member = db.execute(
-                        "SELECT 1 FROM household_members WHERE household_id = ? AND user_id = ?",
-                        (g.household_id, invite_user["id"]),
-                    ).fetchone()
-                    if existing_member:
-                        flash("That user is already in your household.")
-                        return redirect(url_for("household_settings"))
-            invite_code = uuid.uuid4().hex[:8].upper()
+            if "revoke" in request.form:
+                db.execute(
+                    "UPDATE household_invites SET status = 'revoked' "
+                    "WHERE id = ? AND household_id = ? AND status = 'pending'",
+                    (request.form.get("revoke", type=int), g.household_id),
+                )
+                db.commit()
+                return redirect(url_for("household_settings"))
+
+            username = request.form.get("invite_username", "").strip()
+            recipient = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+            if not recipient or request.form.get("confirm_share") != "1":
+                flash("Enter an existing username and confirm sharing household history.")
+                return redirect(url_for("household_settings"))
+            if recipient["id"] == g.user["id"]:
+                flash("You cannot invite yourself.")
+                return redirect(url_for("household_settings"))
+            if db.execute(
+                "SELECT 1 FROM household_members WHERE household_id = ? AND user_id = ?",
+                (g.household_id, recipient["id"]),
+            ).fetchone():
+                flash("That user is already in your household.")
+                return redirect(url_for("household_settings"))
+
+            invite_code = secrets.token_hex(16)
+            digest = invite_token(recipient["id"], invite_code)
+            # Older schemas require a unique non-null code. Never store the raw code.
             db.execute(
-                "INSERT INTO household_invites (household_id, created_by_user_id, email, code) VALUES (?, ?, ?, ?)",
-                (g.household_id, g.user["id"], invite_email or None, invite_code),
+                """INSERT INTO household_invites
+                   (household_id, created_by_user_id, email, code, token, status, expires_at)
+                   VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
+                (g.household_id, g.user["id"], username, digest, digest,
+                 (now + timedelta(hours=24)).isoformat()),
             )
             db.commit()
-            flash(f"Invite created. Share this code: {invite_code}")
-            return redirect(url_for("household_settings"))
 
         members = db.execute(
-            """
-            SELECT u.username, hm.role
-            FROM household_members hm
-            JOIN users u ON u.id = hm.user_id
-            WHERE hm.household_id = ?
-            ORDER BY hm.id ASC
-            """,
+            """SELECT u.username, hm.role FROM household_members hm
+               JOIN users u ON u.id = hm.user_id
+               WHERE hm.household_id = ? ORDER BY hm.id ASC""",
             (g.household_id,),
         ).fetchall()
-        invites = db.execute(
-            "SELECT code, email, created_at FROM household_invites WHERE household_id = ? ORDER BY id DESC LIMIT 10",
-            (g.household_id,),
-        ).fetchall()
-        return render_template("household.html", members=members, invites=invites, role=g.household_role)
+        invites = []
+        if g.household_role == "owner":
+            invites = db.execute(
+                """SELECT id, email AS username FROM household_invites
+                   WHERE household_id = ? AND status = 'pending'
+                     AND substr(token, 1, 3) = 'v2:' AND expires_at > ? ORDER BY id DESC""",
+                (g.household_id, now.isoformat()),
+            ).fetchall()
+        return render_template("household.html", members=members, invites=invites,
+                               invite_code=invite_code, role=g.household_role)
+
+    def accept_household_invite(db, code):
+        invalid = "This invitation is invalid, expired, already used or for another account."
+        if not re.fullmatch(r"[0-9a-f]{32}", code):
+            return invalid
+        uid, current = g.user["id"], g.household_id
+        digest = invite_token(uid, code)
+        invite = db.execute(
+            "SELECT id, household_id FROM household_invites WHERE token = ? AND status = 'pending'",
+            (digest,),
+        ).fetchone()
+        if not invite or invite["household_id"] == current:
+            return invalid
+        target = invite["household_id"]
+        # Serialize competing joins in a consistent order, including reciprocal invitations.
+        if db.backend == "postgres":
+            db.execute("SELECT id FROM households WHERE id IN (?, ?) ORDER BY id FOR UPDATE",
+                       (current, target)).fetchall()
+
+        claimed = db.execute(
+            """UPDATE household_invites SET status = 'accepted'
+               WHERE id = ? AND token = ? AND status = 'pending' AND expires_at > ?
+                 AND EXISTS (SELECT 1 FROM household_members hm
+                             WHERE hm.household_id = household_invites.household_id
+                               AND hm.user_id = household_invites.created_by_user_id
+                               AND hm.role = 'owner')""",
+            (invite["id"], digest, datetime.now(timezone.utc).isoformat()),
+        )
+        if claimed.rowcount != 1:
+            return invalid
+
+        # Only an empty, single-person household can be left. Never transfer records.
+        changed = db.execute(
+            """UPDATE household_members SET household_id = ?, role = 'member'
+               WHERE user_id = ? AND household_id = ? AND role = 'owner'
+                 AND NOT EXISTS (SELECT 1 FROM household_members WHERE household_id = ? AND user_id <> ?)
+                 AND NOT EXISTS (SELECT 1 FROM household_members WHERE user_id = ? AND household_id <> ?)
+                 AND NOT EXISTS (SELECT 1 FROM expenses WHERE household_id = ? OR user_id = ?)
+                 AND NOT EXISTS (SELECT 1 FROM monthly_budgets WHERE household_id = ?)
+                 AND NOT EXISTS (SELECT 1 FROM settlement_payments WHERE household_id = ?)
+                 AND NOT EXISTS (SELECT 1 FROM import_staging WHERE household_id = ? OR user_id = ?)""",
+            (target, uid, current, current, uid, uid, current, current, uid, current, current, current, uid),
+        )
+        if changed.rowcount != 1:
+            return "Only an empty, one-person household can join. Your records and membership are unchanged."
+        db.execute(
+            "UPDATE household_invites SET status = 'revoked' WHERE household_id = ? AND status = 'pending'",
+            (current,),
+        )
+        return None
 
     @app.route("/household/join", methods=("GET", "POST"))
     @login_required
     def join_household():
         if request.method == "POST":
-            code = (request.form.get("code") or "").strip().upper()
-            if not code:
-                flash("Invite code is required.")
+            if request.form.get("confirm_join") != "1":
+                flash("Confirm that you want to join this household.")
                 return redirect(url_for("join_household"))
             db = get_db()
-            invite = db.execute("SELECT * FROM household_invites WHERE code = ?", (code,)).fetchone()
-            if invite is None:
-                flash("Invalid invite code.")
+            error = accept_household_invite(db, request.form.get("code", "").strip().lower())
+            if error:
+                db.rollback()
+                flash(error)
                 return redirect(url_for("join_household"))
-
-            existing = db.execute(
-                "SELECT household_id, role FROM household_members WHERE household_id = ? AND user_id = ?",
-                (invite["household_id"], g.user["id"]),
-            ).fetchone()
-            if existing is not None:
-                flash("You are already a member of this household.")
-                return redirect(url_for("dashboard"))
-
-            db.execute("DELETE FROM household_members WHERE user_id = ?", (g.user["id"],))
-            db.insert_ignore(
-                "household_members",
-                ["household_id", "user_id", "role"],
-                [invite["household_id"], g.user["id"], "member"],
-                ["household_id", "user_id"],
-            )
-            db.execute(
-                "UPDATE expenses SET household_id = ? WHERE user_id = ?",
-                (invite["household_id"], g.user["id"]),
-            )
             db.commit()
             flash("Joined household successfully.")
             return redirect(url_for("dashboard"))
