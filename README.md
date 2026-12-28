@@ -103,7 +103,7 @@ To build a refreshed image without restarting the running service, use `docker c
 
 ### Private HTTPS with Tailscale Serve
 
-With both settings below absent, use http://127.0.0.1:8000 on the Docker PC. This mode rejects forwarded requests, including existing Tailscale proxies. Keep the web port bound to loopback and PostgreSQL unpublished in both modes. The database health check is for internal use only.
+With both settings below absent, use http://127.0.0.1:8000 on the Docker PC. This mode rejects Tailscale Serve requests and forwarded host or protocol headers. Login throttling ignores X-Forwarded-For. Keep the web port bound to loopback and PostgreSQL unpublished in both modes. The database health check is for internal use only.
 
 To opt into private HTTPS, use a dedicated Tailscale Serve route on this PC. Everyone needs an approved Tailscale user identity **and** their usual app sign-in. Tagged devices without a user identity cannot sign in. Local processes can forge proxy headers, so keep the PC trusted, retain app authentication and never expose port 8000 to the LAN or internet.
 

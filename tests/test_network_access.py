@@ -92,5 +92,7 @@ def test_local_mode_does_not_accept_proxied_requests(postgres_test_database):
     assert local.status_code == 200
     assert "Strict-Transport-Security" not in local.headers
     assert client.get("/login", base_url="http://192.0.2.10:8000").status_code == 403
+    for name in ("X-Forwarded-Host", "X-Forwarded-Proto", "Tailscale-User-Login"):
+        assert client.get("/login", headers={name: SERVE[name]}).status_code == 403
     assert client.get("/login", headers=SERVE).status_code == 403
     assert client.get("/login", base_url=URL, headers=SERVE).status_code == 403

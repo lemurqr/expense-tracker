@@ -45,12 +45,15 @@ def install_access_policy(app):
         headers = request.headers
         authority = headers.get("Host", "").lower()
         local = _LOOPBACK.fullmatch(authority)
+        # Ignore X-Forwarded-For for authentication and source rate limiting.
+        # Serve always supplies the forwarded host and protocol for HTTPS.
         forwarded = any(name in headers for name in (
-            "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-For",
+            "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto",
             "Tailscale-User-Login", "Tailscale-Funnel-Request",
         ))
         if request.endpoint == "db_health":
-            if not local or forwarded or request.remote_addr not in ("127.0.0.1", "::1"):
+            if (not local or forwarded or "X-Forwarded-For" in headers
+                    or request.remote_addr not in ("127.0.0.1", "::1")):
                 return "Not found.", 404
             return None
         if not host:
