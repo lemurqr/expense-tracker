@@ -34,7 +34,7 @@ services:
     depends_on:
       test-db:
         condition: service_healthy
-    command: python -m pytest -q -p no:cacheprovider tests/test_statement_import.py tests/test_postgres_test_db_safety.py tests/test_household_security.py tests/test_auth_security.py tests/test_database_access.py tests/test_app.py::test_login_rejects_incorrect_password tests/test_app.py::test_import_confirm_works_when_session_cleared tests/test_postgres_runtime.py::test_postgres_household_membership_and_roles tests/test_app.py::test_two_users_in_same_household_see_same_expenses tests/test_app.py::test_register_login_logout
+    command: python -m pytest -q -p no:cacheprovider tests/test_statement_import.py tests/test_postgres_test_db_safety.py tests/test_household_security.py tests/test_auth_security.py tests/test_database_access.py tests/test_network_access.py tests/test_app.py::test_login_rejects_incorrect_password tests/test_app.py::test_import_confirm_works_when_session_cleared tests/test_postgres_runtime.py::test_postgres_household_membership_and_roles tests/test_app.py::test_two_users_in_same_household_see_same_expenses tests/test_app.py::test_register_login_logout
 
 networks:
   default:

@@ -27,6 +27,8 @@ services:
       DATABASE_URL: ${APP_DATABASE_URL:-}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-0}
+      TAILSCALE_HOST: ${TAILSCALE_HOST:-}
+      TAILSCALE_ALLOWED_LOGINS: ${TAILSCALE_ALLOWED_LOGINS:-}
     depends_on:
       db:
         condition: service_healthy
