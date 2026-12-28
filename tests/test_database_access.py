@@ -1,6 +1,7 @@
 """Exercise the deployed permission split only in disposable Compose PostgreSQL."""
 
 import os
+import re
 import secrets
 from urllib.parse import urlsplit
 
@@ -46,6 +47,35 @@ def test_restricted_web_startup_login_expense_and_password(restricted):
     }).status_code == 302
 
 
+def test_restricted_household_invitation(restricted):
+    app = create_app({"SECRET_KEY": secrets.token_hex(32)})
+    assert app.config["DB_DATABASE_NAME"] == "expense_tracker_test"
+    owner, guest = app.test_client(), app.test_client()
+    for client, username in ((owner, "owner"), (guest, "guest")):
+        password = secrets.token_urlsafe(24)
+        result = app.test_cli_runner().invoke(args=["create-user", username], input=(password + "\n") * 2)
+        assert result.exit_code == 0, result.exception
+        assert client.post("/login", data={"username": username, "password": password}).status_code == 302
+
+    invitation = owner.post("/household", data={"invite_username": "guest", "confirm_share": "1"})
+    code = re.search(rb'id="invite-code">([a-f0-9]{32})<', invitation.data).group(1).decode()
+    form = {"code": code, "confirm_join": "1"}
+    joined = guest.post("/household/join", data=form, follow_redirects=True)
+    assert b"Joined household successfully" in joined.data
+    assert b"already used" in guest.post("/household/join", data=form, follow_redirects=True).data
+
+    with app.app_context():
+        db = app.get_db()
+        assert db.execute("SELECT current_user").fetchone()[0] == "expense_app"
+        rows = db.execute(
+            """SELECT username, household_id, role FROM household_members
+               JOIN users ON users.id = user_id ORDER BY username"""
+        ).fetchall()
+        assert [(r["username"], r["role"]) for r in rows] == [("guest", "member"), ("owner", "owner")]
+        assert rows[0]["household_id"] == rows[1]["household_id"]
+        assert db.execute("SELECT status FROM household_invites").fetchone()[0] == "accepted"
+
+
 def test_permissions_and_repeat_setup(restricted, postgres_test_database):
     provision(postgres_test_database, urlsplit(restricted).password)
     with psycopg.connect(restricted) as db:
@@ -54,6 +84,9 @@ def test_permissions_and_repeat_setup(restricted, postgres_test_database):
         for table, privilege in [("schema_version", "UPDATE"), ("users", "DELETE"),
                                  ("expenses", "TRUNCATE"), ("users", "TRIGGER")]:
             assert not db.execute("SELECT has_table_privilege(%s, %s)", (table, privilege)).fetchone()[0]
+        assert db.execute("SELECT has_column_privilege('households', 'name', 'UPDATE')").fetchone()[0]
+        for column in ("id", "created_at"):
+            assert not db.execute("SELECT has_column_privilege('households', %s, 'UPDATE')", (column,)).fetchone()[0]
         assert not db.execute("SELECT has_column_privilege('users', 'username', 'UPDATE')").fetchone()[0]
         assert not db.execute("SELECT has_schema_privilege('public', 'CREATE')").fetchone()[0]
         assert db.execute("SELECT has_column_privilege('users', 'password_hash', 'UPDATE')").fetchone()[0]

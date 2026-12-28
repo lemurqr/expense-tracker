@@ -47,7 +47,9 @@ def provision(owner_url, password):
         conn.execute("GRANT USAGE ON SCHEMA public TO expense_app")
         conn.execute("GRANT SELECT ON schema_version TO expense_app")
         conn.execute("GRANT SELECT, INSERT, UPDATE (password_hash) ON users TO expense_app")
-        conn.execute("GRANT SELECT, INSERT ON households TO expense_app")
+        # Invitation acceptance locks both households with SELECT ... FOR UPDATE.
+        # PostgreSQL requires UPDATE on at least one column for that row lock.
+        conn.execute("GRANT SELECT, INSERT, UPDATE (name) ON households TO expense_app")
         conn.execute("GRANT SELECT, INSERT, UPDATE ON household_members, household_invites TO expense_app")
         conn.execute("GRANT SELECT, INSERT, DELETE ON audit_logs TO expense_app")
         conn.execute("""GRANT SELECT, INSERT, UPDATE, DELETE ON categories, subcategories,
