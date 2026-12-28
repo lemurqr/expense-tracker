@@ -27,6 +27,8 @@ class BackupChecks(unittest.TestCase):
         self.target = TARGET
         self.counts = b"expense_tracker_test|2|110|32|0"
         self.dump = DUMP
+        self.secret = "test only backup passphrase"
+        patch.object(backup, "backup_passphrase", return_value=self.secret).start()
 
     def simulate(self, cmd, **options):
         self.calls.append(cmd)
@@ -45,12 +47,12 @@ class BackupChecks(unittest.TestCase):
             self.assertEqual(cmd[3], "pg_dump")
             self.assertIn("--exclude-table-data=public.auth_sessions", cmd)
             self.assertIn("--exclude-table-data=public.auth_limits", cmd)
-            options["stdout"].write(self.dump)
+            output = self.dump
         elif cmd[1] == "exec":
             self.assertIn(TARGET, cmd)
             self.assertIn("expense_tracker_test", cmd)
             if "pg_restore" in cmd:
-                self.assertEqual(options["stdin"].read(), DUMP)
+                self.assertEqual(options["input"], DUMP)
                 self.assertIn("--exit-on-error", cmd)
             if "psql" in cmd:
                 output = self.counts
@@ -64,7 +66,27 @@ class BackupChecks(unittest.TestCase):
         backup.backup()
         backup.backup()
         self.assertEqual(len(list(self.home.rglob("*.sha256"))), 2)
-        self.assertEqual([p.read_bytes() for p in self.home.rglob("*.dump")], [DUMP, DUMP])
+        archives = list(self.home.rglob("*.dump.enc"))
+        self.assertEqual(len(archives), 2)
+        self.assertFalse(list(self.home.rglob("*.dump")))
+        self.assertNotEqual(archives[0].read_bytes(), archives[1].read_bytes())
+        for path in archives:
+            self.assertNotIn(DUMP, path.read_bytes())
+            self.assertEqual(backup.archive_bytes(path, self.secret), DUMP)
+        self.assertNotIn(self.secret, repr(self.calls))
+
+    def test_wrong_secret_or_corruption_stops_before_docker(self):
+        backup.backup()
+        archive = next(self.home.rglob("*.dump.enc"))
+        self.calls.clear()
+        with self.assertRaisesRegex(RuntimeError, "passphrase"):
+            backup.verify(archive, IMAGE, SOURCE, passphrase="wrong")
+        data = bytearray(archive.read_bytes())
+        data[len(data) // 2] ^= 1
+        archive.write_bytes(data)
+        with self.assertRaisesRegex(RuntimeError, "damaged"):
+            backup.verify(archive, IMAGE, SOURCE, passphrase=self.secret)
+        self.assertFalse(self.calls)
 
     def test_container_change_blocks_dump(self):
         with self.assertRaisesRegex(RuntimeError, "changed"):
@@ -101,12 +123,12 @@ class BackupChecks(unittest.TestCase):
         self.dump = b""
         with self.assertRaises(RuntimeError):
             backup.backup()
-        self.assertFalse(list(self.home.rglob("*.dump")))
+        self.assertFalse(list(self.home.rglob("*.dump*")))
 
     def test_empty_restore_stops_only_temporary_container_and_keeps_dump(self):
         self.counts = b"expense_tracker_test|0|0|0|0"
         with self.assertRaises(RuntimeError):
             backup.backup()
         self.assertEqual(self.calls[-1][1], "stop")
-        self.assertTrue(list(self.home.rglob("*.dump")))
+        self.assertTrue(list(self.home.rglob("*.dump.enc")))
         self.assertFalse(list(self.home.rglob("*.sha256")))

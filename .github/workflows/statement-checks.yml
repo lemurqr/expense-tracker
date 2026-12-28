@@ -14,10 +14,21 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check encrypted backups and simulated upgrades outside the web image
+        run: |
+          python -m venv "$RUNNER_TEMP/backup-tools"
+          source "$RUNNER_TEMP/backup-tools/bin/activate"
+          python -m pip install --only-binary=:all: -r requirements-backup.txt
+          python -m unittest discover -s tests -p 'test_backup_postgres.py'
+          python -m unittest discover -s tests -p 'test_*update.py'
       - name: Run focused Postgres and import checks
         run: >
           docker compose -p expense-tracker-check -f docker-compose.check.yml
           up --build --exit-code-from checks
+      - name: Rehearse an encrypted restore with synthetic records
+        run: |
+          source "$RUNNER_TEMP/backup-tools/bin/activate"
+          python -m tests.check_backup_roundtrip
       - name: Check both images for fixable high and critical advisories
         if: success() || failure()
         run: |

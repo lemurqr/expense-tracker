@@ -107,6 +107,12 @@ From PowerShell in the project folder, run `.\scripts\check_images.ps1`. Docker 
 
 The web container has a read-only filesystem with a temporary directory for uploads. Compose passes each service only the settings it needs. Keep the database password, database URL and Flask secret out of Git. Back up your data and verify the backup before updating the running database.
 
+### Protect local backups
+
+Install the host-only backup dependency with `python -m pip install -r requirements-backup.txt`. Store a unique backup passphrase of at least 15 characters in a password manager before you begin. A lost passphrase cannot be reset. Enter it only at the hidden prompts. It is separate from both app and database passwords.
+
+New backups in `ExpenseTrackerBackups` use `expense_tracker.dump.enc` and a checksum. The helper uses Argon2id with a random salt and Fernet authenticated encryption. It holds the dump in memory, writes only ciphertext and decrypts it for the temporary restore. This is intended for small household databases. Keep the whole dated folder together and retain a copy on a separate protected device. Previously created `.dump` files are still unencrypted. Keep them private and verify a new encrypted backup before retiring any old copies. Only restore backups you trust.
+
 ### Verify an update before switching images
 
 Both Compose projects build PostgreSQL 16 from `docker/postgres`. The regular project keeps the existing `pgdata` volume. The check project uses temporary storage.
@@ -114,7 +120,7 @@ Both Compose projects build PostgreSQL 16 from `docker/postgres`. The regular pr
 1. Run `python scripts/backup_postgres.py` for the local `expense_tracker` database and `expense` role. Keep the verified dump and its checksum private.
 2. Run the isolated Compose checks below. Scan the resulting local images in Docker Desktop and record the image IDs for `expense-tracker-check-checks` and `expense-tracker-check-test-db` in that order.
 3. Run `python -m scripts.verify_update BACKUP_FOLDER WEB_ID DB_ID` with the dated folder name and the two IDs. This checks the expected gosu build and looks for the Perl module associated with CVE-2026-148636. It restores the dump into a disposable, network-isolated database. Compare the counts to the original backup.
-4. Run `python -m scripts.prepare_update BACKUP_FOLDER WEB_ID DB_ID` to rehearse the switch. This checks the running containers' image IDs and the name of the existing data volume through Docker. It changes only the temporary restore user's password and checks app startup, schema health and the login page on an isolated copy. No live credentials, services or database records change. Keep the original images available for rollback.
+4. Run `python -m scripts.prepare_update BACKUP_FOLDER WEB_ID DB_ID` to rehearse the switch. This checks the running containers' image IDs and the name of the existing data volume through Docker. It rotates the temporary owner password, runs pending migrations, provisions a restricted login and checks schema health and the login page with that login on the isolated copy. No live credentials, services or database records change. Keep the original images available for rollback.
 
 Recheck the expected gosu version in the verifier when updating the Go toolchain. A subsequent rebuild can change both image IDs. Always verify the images selected for deployment.
 
@@ -126,9 +132,9 @@ Only use this command for the local `expense-tracker` project, the `expense-trac
 python -m scripts.deploy_update NEW_WEB NEW_DB --from-images OLD_WEB OLD_DB
 ```
 
-Review both image changes. Press Enter to cancel or type `UPDATE` to begin. Leave Docker Desktop and the terminal running. Web access pauses while the tool makes a fresh dump and verifies it with the reviewed images. The script changes the PostgreSQL role password and local connection settings, removes a reused test login, and starts the two images without pulling or rebuilding. It keeps the existing data volume. Application sign-in passwords stay the same. Sign in again after the switch.
+Review both image changes. Press Enter to cancel or type `UPDATE` to begin. Leave Docker Desktop and the terminal running. Web access pauses while the tool makes a fresh dump and verifies it with the reviewed images. The script rotates the owner password, replaces the old shared DATABASE_URL with APP_DATABASE_URL, removes any reused test login and uses a one-time setup process for migrations and grants. Only the restricted login reaches the running web service. It starts the two images without pulling or rebuilding. It keeps the existing data volume. Application sign-in passwords stay the same. Sign in again after the switch.
 
-If the backup fails, the tool attempts to restart the original web container. If the new images fail to start, it attempts to restart the old images with the **new** database password. Each prior image has a local `rollback-<short-id>` tag. If recovery is incomplete, keep the database volume, backups, settings and images intact. Do not delete volumes or share your environment file. Share only the short status messages for troubleshooting.
+If the backup fails, the tool attempts to restart the original web container. A failed first switch from a legacy release restores its previous owner-level access only for that old image, using a one-time Compose override. The older release needs that access for its schema checks. Treat that rollback as a failed security upgrade and retry the verified switch before restarting Compose manually. Later restricted-to-restricted rollbacks keep the restricted login. If the new images fail to start, it attempts to restart the old images with the **new** database password. Each prior image has a local `rollback-<short-id>` tag. If recovery is incomplete, keep the database volume, backups, settings and images intact. Do not delete volumes or share your environment file. Share only the short status messages for troubleshooting.
 
 ### macOS / Linux
 ```bash
@@ -166,19 +172,19 @@ The owner opens **Household**, enters the existing username and confirms access 
 Only a single-person household with no expenses, budgets, settlement payments or staged imports can join. The app never moves financial history during a join. For an account with existing records, keep it separate and provision a fresh account if needed.
 
 ## Database setup
-- Docker Compose uses PostgreSQL through `DATABASE_URL`. Direct Python runs without that variable use `instance/expense_tracker.sqlite`.
-- The app now auto-initializes schema on startup (`python app.py`) and before auth routes are used.
-- On a fresh clone (no `instance/` folder, no DB file), first request will create the DB and all required tables.
 
-Manual init command:
-```bash
-flask --app app init-db
-```
+For the existing local installation use the verified upgrade above. Do not restart with the new Compose file before switching credentials. After an upgrade, the web service checks the schema and role at startup. It cannot apply migrations. The owner account remains available to the operator for backups and schema setup. The restricted account still needs access to household records to run the app.
 
-Windows PowerShell:
+For a **new, empty** local Compose installation, set POSTGRES_USER to `expense`, POSTGRES_DB to `expense_tracker`, and use independent secrets for POSTGRES_PASSWORD, SECRET_KEY and the runtime password in APP_DATABASE_URL in the untracked .env file. Generate the runtime password with `python -c "import secrets; print(secrets.token_hex(32))"`. Run the following once and enter the owner password at the hidden setup prompt.
+
 ```powershell
-flask --app app init-db
+docker compose up -d --build --wait db
+docker compose build web
+docker compose run --rm --no-deps web python -m scripts.provision_database
+docker compose up -d web
 ```
+
+Direct Python runs without DATABASE_URL use local SQLite. The `init-db` command initializes SQLite and only checks existing PostgreSQL schemas. For PostgreSQL, use the separate setup process whenever a migration is required.
 
 ### One-time SQLite -> Postgres migration
 The normal image excludes `instance/`, so local database files are never copied into an image. For a one-time migration, first confirm that `instance/expense_tracker.sqlite` exists, then use the migration-only Compose override:
@@ -188,7 +194,7 @@ docker compose -f docker-compose.yml -f docker-compose.migration.yml run --rm we
 ```
 
 The override mounts only `instance/expense_tracker.sqlite` at `/app/instance/expense_tracker.sqlite` and mounts it read-only. The script is standalone and reads both `SQLITE_PATH` and `DATABASE_URL` from the environment.
-If required Postgres tables are missing, start the app once so migrations run, then rerun the command.
+This legacy data migration needs separate operator access for sequence updates. Do not grant the running web service extra permissions for it.
 
 ## Statement import
 
@@ -252,7 +258,7 @@ TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/expense_tracker_test pyt
 Docker Compose example environment split:
 ```bash
 # Runtime app container uses live/dev app database
-DATABASE_URL=postgresql://user:pass@db:5432/expense_tracker
+APP_DATABASE_URL=postgresql://expense_app:REPLACE_WITH_64_HEX_CHARACTERS@db:5432/expense_tracker
 
 # Required dedicated database for pytest
 TEST_DATABASE_URL=postgresql://user:pass@db:5432/expense_tracker_test
@@ -260,7 +266,7 @@ TEST_DATABASE_URL=postgresql://user:pass@db:5432/expense_tracker_test
 
 ## Deployment
 - Uses `Procfile` with `gunicorn app:app`
-- Works with Render or Railway Python services.
+- Hosted PostgreSQL requires separate schema setup and a restricted expense_app login.
 
 ## Smoke test
 Use the isolated statement checks in `tests/test_statement_import.py` to exercise login, preview, confirmation and duplicate detection.

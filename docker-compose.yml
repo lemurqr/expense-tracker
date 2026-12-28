@@ -23,7 +23,8 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     environment:
       PYTHONPATH: "/app"
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      EXPENSE_REQUIRE_POSTGRES: "1"
+      DATABASE_URL: ${APP_DATABASE_URL:-}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-0}
     depends_on:

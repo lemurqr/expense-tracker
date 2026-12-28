@@ -32,7 +32,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 
 from . import auth
 from .db import connect_db, parse_database_config
-from .db_migrations import apply_migrations, get_db_health
+from .db_migrations import apply_migrations, get_db_health, validate_runtime_role
 from .spreadsheets import MAX_FILE_BYTES, UploadError, read_transactions
 
 
@@ -1563,6 +1563,8 @@ def create_app(test_config=None):
         app.config.get("DATABASE"),
         prefer_test_database_url=bool(app.config.get("TESTING")),
     )
+    if os.environ.get("EXPENSE_REQUIRE_POSTGRES") == "1" and db_config["backend"] != "postgres":
+        raise RuntimeError("Set up the restricted PostgreSQL login before starting the web service.")
     app.config["DB_BACKEND"] = db_config["backend"]
     app.config["DB_DATABASE_NAME"] = db_config["database_name"]
     app.config["DB_CONFIG"] = db_config
@@ -1591,9 +1593,14 @@ def create_app(test_config=None):
 
     def init_db():
         try:
-            apply_migrations(app.config["DB_CONFIG"])
-            with connect_db(app.config["DB_CONFIG"]) as conn:
-                conn.execute("SELECT 1").fetchone()
+            config = app.config["DB_CONFIG"]
+            if config["backend"] == "postgres" and not config.get("require_test_database"):
+                with connect_db(config) as conn:
+                    validate_runtime_role(conn)
+            else:
+                apply_migrations(config)
+                with connect_db(config) as conn:
+                    conn.execute("SELECT 1").fetchone()
             app.config["DB_INIT_ERROR"] = None
             print(f"DB backend={app.config['DB_BACKEND']} OK")
         except (OSError, RuntimeError, Exception) as exc:
@@ -6548,7 +6555,8 @@ def create_app(test_config=None):
             init_db()
             print(f"[DB] backend={app.config['DB_BACKEND']} database={app.config['DB_DATABASE_NAME']}")
         except DatabaseInitError:
-            pass
+            if db_config["backend"] == "postgres" and not app.testing:
+                raise
 
     app.jinja_env.filters["money"] = format_currency_whole_dollars
     app.get_db = get_db

@@ -30,13 +30,22 @@ def current_images():
     return result
 
 
-# Runs in the scanned web image sharing only the temporary database's loopback.
-# Keep credentials out of command arguments and suppress application log output.
+# The short-lived setup process receives both credentials over stdin. The
+# normal web image receives only the restricted URL, never the owner secret.
+SETUP = """
+import sys
+from scripts.provision_database import provision
+owner, database = sys.argv[1:]
+password = sys.stdin.readline().strip()
+runtime = sys.stdin.readline().strip()
+provision(f"postgresql://{owner}:{password}@127.0.0.1:5432/{database}", runtime)
+"""
+
 WEB_CHECK = """
 import os, secrets, sys
-password = sys.stdin.readline().strip()
+runtime = sys.stdin.readline().strip()
 os.environ["SECRET_KEY"] = secrets.token_hex(32)
-os.environ["DATABASE_URL"] = f"postgresql://restore_check:{password}@127.0.0.1:5432/expense_tracker_test"
+os.environ["DATABASE_URL"] = f"postgresql://expense_app:{runtime}@127.0.0.1:5432/expense_tracker_test"
 from wsgi import app
 if app.config['DB_DATABASE_NAME'] != 'expense_tracker_test' or app.config.get('DB_INIT_ERROR'):
     sys.exit(10)
@@ -48,6 +57,16 @@ login = client.get('/login')
 if login.status_code != 200 or b'csrf' not in login.data:
     sys.exit(12)
 """
+
+
+def isolated_python(target, web, code, *args, secrets_input):
+    if not re.fullmatch(r"[a-f0-9]{64}", target) or not re.fullmatch(r"sha256:[a-f0-9]{64}", web):
+        raise ValueError("Invalid container or image ID.")
+    docker("run", "--rm", "-i", "--pull=never", "--log-driver=none", "--network=container:" + target,
+           "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+           "--entrypoint", "python", web, "-c", code, *args,
+           input_bytes=secrets_input.encode(), timeout=90)
 
 
 def check_restored_app(target, web):
@@ -62,12 +81,10 @@ def check_restored_app(target, web):
     print("Checking password rotation on the temporary restore...", flush=True)
     docker("exec", "-i", target, *psql, "-c", r"\password restore_check",
            input_bytes=f"{password}\n{password}\n".encode(), timeout=30)
-    print("Checking the updated app, database connection and login page...", flush=True)
-    docker("run", "--rm", "-i", "--pull=never", "--log-driver=none", "--network=container:" + target,
-           "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-           "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
-           "--entrypoint", "python", web, "-c", WEB_CHECK,
-           input_bytes=(password + "\n").encode(), timeout=60)
+    runtime = secrets.token_hex(32)
+    print("Checking schema setup and restricted web login on the temporary restore...", flush=True)
+    isolated_python(target, web, SETUP, "restore_check", TEST_DB, secrets_input=f"{password}\n{runtime}\n")
+    isolated_python(target, web, WEB_CHECK, secrets_input=runtime + "\n")
 
 
 def prepare(folder, web_id, db_id):

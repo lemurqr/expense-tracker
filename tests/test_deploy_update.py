@@ -36,6 +36,9 @@ class Deployment(unittest.TestCase):
         self.tags = {}
         self.docker.side_effect = self.simulate
         self.fail_rotation = self.fail_start = False
+        self.overrides = []
+        self.passphrase = self.enterContext(patch.object(update, "backup_passphrase", return_value="test secret"))
+        self.setup_db = self.enterContext(patch.object(update, "isolated_python"))
         self.updated = update.credentials(ORIGINAL, NEW)[1]
 
     def simulate(self, *args, **kwargs):
@@ -53,6 +56,11 @@ class Deployment(unittest.TestCase):
                 self.fail_rotation = False
                 raise subprocess.CalledProcessError(1, args)
         elif args[0] == "compose":
+            self.overrides.append(kwargs.get("input_bytes"))
+            if kwargs.get("input_bytes"):
+                self.assertEqual(args[3:5], ("-f", "-"))
+                self.assertEqual(self.tags["expense-tracker-web:latest"], CURRENT["web"][1])
+                self.assertNotIn(NEW.encode(), kwargs["input_bytes"])
             self.assertIn("--no-build", args)
             self.assertEqual(args[args.index("--pull") + 1], "never")
             if self.fail_start:
@@ -75,7 +83,14 @@ class Deployment(unittest.TestCase):
         self.assertNotIn(OLD.encode(), self.env.read_bytes())
         self.assertNotIn(b"TEST_DATABASE_URL", self.updated)
         self.assertIn(b"# local\r\n", self.updated)
-        self.assertEqual(self.updated.count(NEW.encode()), 2)
+        self.assertEqual(self.updated.count(NEW.encode()), 1)
+        self.assertNotIn(b"\nDATABASE_URL=", self.updated)
+        runtime = update.urlsplit(update.runtime_url(self.updated))
+        self.assertEqual(runtime.username, "expense_app")
+        self.assertNotIn(runtime.password, (OLD, NEW))
+        self.assertEqual(self.setup_db.call_args.kwargs["secrets_input"], f"{NEW}\n{runtime.password}\n")
+        self.assertNotIn(runtime.password, repr(self.setup_db.call_args.args))
+        self.assertEqual(self.backup.call_args.kwargs["passphrase"], "test secret")
         self.assertEqual(list(self.env.parent.iterdir()), [self.env])
         for name, (_, image) in CURRENT.items():
             self.assertEqual(self.tags[f"expense-tracker-{name}:rollback-{image[7:19]}"], image)
@@ -113,8 +128,35 @@ class Deployment(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_update()
         self.assertEqual(self.current.return_value, CURRENT)
-        self.assertEqual(self.env.read_bytes(), self.updated)
+        self.assertEqual(self.overrides, [None, update.LEGACY_COMPOSE])
+        restored = self.env.read_bytes()
+        self.assertEqual(update.runtime_url(restored), "")
+        self.assertIn(f"DATABASE_URL=postgresql://expense:{NEW}@db:5432/expense_tracker".encode(), restored)
+        self.assertNotIn(b"TEST_DATABASE_URL", restored)
+        self.assertEqual(update.credentials(restored, "f" * 64)[0], NEW)
         self.assertIn("ROLLBACK COMPLETE", repr(self.output.call_args_list))
+
+    def test_restricted_rollback_never_gets_owner_override(self):
+        original = self.updated
+        self.env.write_bytes(original)
+        old, self.updated = update.credentials(original, "f" * 64)
+        self.fail_start = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            update.deploy(CURRENT, IMAGES, original, old, self.updated, "f" * 64)
+        self.assertEqual(self.overrides, [None, None])
+        self.assertEqual(update.runtime_url(self.env.read_bytes()), update.runtime_url(original))
+
+    def test_subsequent_upgrade_keeps_separate_login(self):
+        old, updated = update.credentials(self.updated, "f" * 64)
+        self.assertEqual(old, NEW)
+        self.assertEqual(update.runtime_url(updated), update.runtime_url(self.updated))
+
+    def test_provision_failure_restores_previous_settings_and_web(self):
+        self.setup_db.side_effect = RuntimeError("setup failed")
+        with self.assertRaisesRegex(RuntimeError, "setup failed"):
+            self.run_update()
+        self.assertEqual(self.env.read_bytes(), ORIGINAL)
+        self.docker.assert_called_with("start", CURRENT["web"][0])
 
     def test_intervening_edit_blocks_update(self):
         self.env.write_bytes(ORIGINAL + b"# changed")
