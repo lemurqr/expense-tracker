@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from network_access import HOST_KEY, LOGIN_KEY, access_settings
+from scripts.check_tailscale import check_serve
 from scripts.backup_postgres import ROOT, backup, backup_passphrase, docker
 from scripts.prepare_update import SETUP, check_restored_app, current_images, isolated_python
 from scripts.verify_update import checked_image
@@ -44,8 +46,9 @@ def credentials(original, password):
             or (app_url and urlsplit(app_url).password in (old, password))
             or len(values.get("SECRET_KEY", "").strip()) < 32):
         raise RuntimeError("Local credentials differ from the expected expense tracker configuration.")
-    if any(key in os.environ for key in set(values) | {"APP_DATABASE_URL", "DATABASE_URL"}):
+    if any(key in os.environ for key in set(values) | {"APP_DATABASE_URL", "DATABASE_URL", HOST_KEY, LOGIN_KEY}):
         raise RuntimeError("Shell variables override local settings. Use a fresh PowerShell session.")
+    access_settings(values)
     replacements = {"POSTGRES_PASSWORD": password}
     if legacy:
         # Keep the independent app credential stable on later upgrades so a
@@ -85,9 +88,27 @@ def runtime_url(settings):
                  if line.startswith("APP_DATABASE_URL=")), "")
 
 
+def network_settings(settings):
+    lines = settings.decode("utf-8-sig").splitlines()
+    return access_settings(dict(line.split("=", 1) for line in lines
+                                if line.startswith((HOST_KEY + "=", LOGIN_KEY + "="))))
+
+
+def check_network(db, web, settings):
+    ports = web.get("ports") or []
+    if (db.get("ports") or db.get("network_mode") or web.get("network_mode")
+            or len(ports) != 1 or ports[0].get("host_ip") != "127.0.0.1"
+            or str(ports[0].get("published")) != "8000" or ports[0].get("target") != 8000
+            or ports[0].get("protocol", "tcp") != "tcp"):
+        raise RuntimeError("Expected a private database and only 127.0.0.1:8000 for the web service.")
+    if network_settings(settings) != access_settings(web["environment"]):
+        raise RuntimeError("Compose changed the configured Tailscale access settings.")
+
+
 def check_config(password, settings):
     config = json.loads(docker(*COMPOSE, "config", "--format", "json"))
     db, web = (config["services"][service] for service in ("db", "web"))
+    check_network(db, web, settings)
     if (config["name"] != "expense-tracker" or config["volumes"]["pgdata"]["name"] != VOLUME
             or not any(m.get("source") == "pgdata" and m["target"] == "/var/lib/postgresql/data"
                        and m["type"] == "volume" for m in db["volumes"])
@@ -220,6 +241,12 @@ def main():
     password = secrets.token_hex(32)
     old, updated = credentials(original, password)
     check_config(old, original)
+    host, _ = network_settings(original)
+    if host:
+        _, ready = check_serve(host)
+        print("Private Serve route confirmed." if ready else "Enable private Serve after the switch.")
+    else:
+        print("Local-only access. Tailscale web requests will be rejected.")
     current = current_images()
     images = {"web": checked_image("checks", args.web_id), "db": checked_image("test-db", args.db_id)}
     for service, expected in zip(("web", "db"), args.from_images):

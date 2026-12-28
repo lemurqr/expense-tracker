@@ -13,7 +13,7 @@ RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* \
     && chown app:app /app/instance
 
 # Keep personal exports, backups and local configuration out of image layers.
-COPY app.py wsgi.py generate_sample_data.py pytest.ini ./
+COPY app.py wsgi.py network_access.py generate_sample_data.py pytest.ini ./
 COPY expense_tracker/*.py expense_tracker/schema.sql ./expense_tracker/
 COPY expense_tracker/templates/*.html ./expense_tracker/templates/
 COPY expense_tracker/static/*.css ./expense_tracker/static/

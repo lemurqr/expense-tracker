@@ -30,6 +30,7 @@ from flask import (
 from werkzeug.security import generate_password_hash
 from itsdangerous import BadData, URLSafeTimedSerializer
 
+from network_access import HOST_KEY, LOGIN_KEY, install_access_policy
 from . import auth
 from .db import connect_db, parse_database_config
 from .db_migrations import apply_migrations, get_db_health, validate_runtime_role
@@ -1523,11 +1524,15 @@ def create_app(test_config=None):
         ENABLE_AI_CATEGORIZATION=False,
     )
 
+    app.config[HOST_KEY] = os.environ.get(HOST_KEY, "")
+    app.config[LOGIN_KEY] = os.environ.get(LOGIN_KEY, "")
     if test_config is not None:
         app.config.update(test_config)
 
     if not app.secret_key or (not app.testing and len(app.secret_key.strip()) < 32):
         raise RuntimeError("Set SECRET_KEY to a random secret of at least 32 characters before starting the app.")
+
+    install_access_policy(app)
 
     @app.template_global()
     def csrf_token():

@@ -97,9 +97,31 @@ Configuration:
 
 ## Quickstart
 
-Compose uses PostgreSQL. Set SECRET_KEY in the untracked Compose .env or host environment to a random value of at least 32 characters. Generate one locally with `python -c "import secrets; print(secrets.token_hex(32))"`. Direct Python startup needs the key in the process environment. Upgrading from the former built-in key will require a new sign-in. Set SESSION_COOKIE_SECURE=1 for HTTPS-only deployments.
+Compose uses PostgreSQL. Set SECRET_KEY in the untracked Compose .env or host environment to a random value of at least 32 characters. Generate one locally with `python -c "import secrets; print(secrets.token_hex(32))"`. Direct Python startup needs the key in the process environment. Upgrading from the former built-in key will require a new sign-in. Private HTTPS mode forces secure cookies. Leave SESSION_COOKIE_SECURE unset for direct local HTTP.
 
 To build a refreshed image without restarting the running service, use `docker compose build --pull --no-cache web`.
+
+### Private HTTPS with Tailscale Serve
+
+With both settings below absent, use http://127.0.0.1:8000 on the Docker PC. This mode rejects Tailscale Serve requests and forwarded host or protocol headers. Login throttling ignores X-Forwarded-For. Keep the web port bound to loopback and PostgreSQL unpublished in both modes. The database health check is for internal use only.
+
+To opt into private HTTPS, use a dedicated Tailscale Serve route on this PC. Everyone needs an approved Tailscale user identity **and** their usual app sign-in. Tagged devices without a user identity cannot sign in. Local processes can forge proxy headers, so keep the PC trusted, retain app authentication and never expose port 8000 to the LAN or internet.
+
+1. From the project directory on the PC run `python -m scripts.check_tailscale`. This reads status without changing it. Keep the device name private. Stop if Funnel is enabled, another service uses the route, or status cannot be verified. Leave Serve off during the first upgrade so the old image cannot be shared.
+2. Check MagicDNS and HTTPS availability with the tailnet administrator. Certificate issuance places the device's full DNS name in public certificate transparency logs. Use a non-sensitive name. Restrict tailnet access to TCP 443 on this device to the intended household users and devices. Never use public Funnel.
+3. In the untracked local `.env`, replace these examples with the exact device hostname from the check and the approved Tailscale login names. Use both settings together, without quotes, schemes, paths, ports or wildcards.
+
+   ```dotenv
+   TAILSCALE_HOST=tracker.example.ts.net
+   TAILSCALE_ALLOWED_LOGINS=alex@example.com,sam@example.com
+   ```
+
+4. Follow the backup, rehearsal and verified switch instructions below. After the new image is healthy, direct HTTP sign-in is disabled. If the route is absent, run `tailscale serve --bg --https=443 http://127.0.0.1:8000` on the PC. Skip this command if the correct private route already exists. Run the read-only check again.
+5. From an approved user device with the project available, run `python -m scripts.check_tailscale --probe tracker.example.ts.net` with your real hostname. This checks the certificate, login page and secure session cookie without sending credentials. Open the corresponding HTTPS URL in a browser and sign in again. Verify sign-out and confirm that an unapproved user cannot reach the login form. Stop on any certificate warning.
+
+Before rolling back to an older image or returning to local access, verify this is still the dedicated tracker route, then turn off only that route with `tailscale serve --bg --https=443 http://127.0.0.1:8000 off`. For local mode remove both settings and repeat the verified switch. Do not reset other Tailscale services.
+
+See [Tailscale Serve](https://tailscale.com/kb/1312/serve) and [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https).
 
 ### Check the running images
 
